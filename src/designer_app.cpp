@@ -1,0 +1,333 @@
+#include "designer_app.h"
+#include "character_config_utils.h"
+#include "character_generator.h"
+#include "glb_writer.h"
+#include "mesh_builder_utils.h"
+#include "texture_atlas_utils.h"
+#include "core/scene.h"
+#include "core/scene_manager.h"
+#include "graphics/renderer.h"
+#include "graphics/transform.h"
+#include "graphics/vertex_layout.h"
+#include "math/evogine_math.h"
+#include "resource/asset_manager.h"
+#include "resource/material.h"
+#include "resource/mesh.h"
+#include "resource/shader_program.h"
+#include "utils/logger.h"
+
+#include "compiled/warning_off.h"
+#include <glad/glad.h>
+#include <cmath>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+#include "compiled/warning_on.h"
+
+namespace
+{
+DesignerApp *designerInstance = nullptr;
+constexpr Float PI = 3.14159265358979f;
+
+class DesignerScene final : public core::Scene
+{
+  public:
+    void Update(const double) override
+    {
+    }
+
+    void Render() override
+    {
+        DesignerApp::GetInstance()->RenderScene();
+    }
+};
+
+VertexLayout CharacterLayout()
+{
+    return VertexLayout{
+        {VertexAttribute{VertexAttribute::Semantic::Position, VertexAttribute::Type::Float3},
+         VertexAttribute{VertexAttribute::Semantic::Normal, VertexAttribute::Type::Float3},
+         VertexAttribute{VertexAttribute::Semantic::UV, VertexAttribute::Type::Float2}}
+    };
+}
+
+VertexLayout PositionLayout()
+{
+    return VertexLayout{
+        {VertexAttribute{VertexAttribute::Semantic::Position, VertexAttribute::Type::Float3}}
+    };
+}
+
+Mat4 PerspectiveRightHanded(const Float fov_y_radians, const Float aspect, const Float near_plane,
+                            const Float far_plane)
+{
+    const Float f = 1.0f / std::tan(fov_y_radians * 0.5f);
+    Mat4 matrix = Mat4::GetIdentity();
+    matrix[0][0] = f / aspect;
+    matrix[1][1] = f;
+    matrix[2][2] = (far_plane + near_plane) / (near_plane - far_plane);
+    matrix[2][3] = -1.0f;
+    matrix[3][2] = 2.0f * far_plane * near_plane / (near_plane - far_plane);
+    matrix[3][3] = 0.0f;
+    return matrix;
+}
+
+Mat4 LookAtRightHanded(const FVec3 &eye, const FVec3 &center, const FVec3 &up)
+{
+    const FVec3 f = math::GetNormalized(center - eye);
+    const FVec3 s = math::GetNormalized(math::GetCrossProduct(f, up));
+    const FVec3 u = math::GetCrossProduct(s, f);
+    Mat4 matrix = Mat4::GetIdentity();
+    matrix[0][0] = s.x;
+    matrix[1][0] = s.y;
+    matrix[2][0] = s.z;
+    matrix[0][1] = u.x;
+    matrix[1][1] = u.y;
+    matrix[2][1] = u.z;
+    matrix[0][2] = -f.x;
+    matrix[1][2] = -f.y;
+    matrix[2][2] = -f.z;
+    matrix[3][0] = -math::GetDotProduct(s, eye);
+    matrix[3][1] = -math::GetDotProduct(u, eye);
+    matrix[3][2] = math::GetDotProduct(f, eye);
+    return matrix;
+}
+} // namespace
+
+DesignerApp *DesignerApp::GetInstance()
+{
+    return designerInstance;
+}
+
+Bool DesignerApp::DerrivedInitialize()
+{
+    designerInstance = this;
+    auto *asset_manager = resource::AssetManager::GetInstance();
+
+    const auto character_shader = asset_manager->Load<resource::ShaderProgram>(
+        resource::AssetPath("game://shaders/character.shaderprogram")
+    );
+    const auto background_shader = asset_manager->Load<resource::ShaderProgram>(
+        resource::AssetPath("game://shaders/background.shaderprogram")
+    );
+    const auto ground_shader = asset_manager->Load<resource::ShaderProgram>(
+        resource::AssetPath("game://shaders/ground.shaderprogram")
+    );
+    if (!character_shader.isValid() || !background_shader.isValid() || !ground_shader.isValid())
+    {
+        LOGERROR("Failed to load designer shaders");
+        return false;
+    }
+
+    characterMaterial = std::make_unique<resource::Material>(character_shader);
+    backgroundMaterial = std::make_unique<resource::Material>(background_shader);
+    groundMaterial = std::make_unique<resource::Material>(ground_shader);
+
+    TextureAtlas atlas = BuildTextureAtlas(config, nullptr);
+    atlasTextureId = graphics::Renderer::GetInstance()->SetupTexture(
+        atlas.rgba.data(), IVec2{atlas.width, atlas.height}, graphics::TextureFormat::RGBA8,
+        graphics::FilterMode::Linear, graphics::WrapMode::Clamp
+    );
+    atlasTexture = asset_manager->AddAsset<resource::Texture>(
+        resource::AssetPath("character_atlas"),
+        new resource::Texture(atlasTextureId, IVec2{atlas.width, atlas.height}, 4)
+    );
+    characterMaterial->Set("uAtlas", atlasTexture);
+    characterMaterial->Set("uLightDirection", FVec3(-0.45f, -0.8f, -0.55f));
+
+    CreateEnvironment();
+    RebuildCharacter();
+
+    core::SceneManager::GetInstance()->AddScene("Designer", new DesignerScene());
+    return true;
+}
+
+void DesignerApp::CreateEnvironment()
+{
+    Float background_vertices[] = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f, 0.0f, -1.0f, 3.0f, 0.0f};
+    UInt32 background_indices[] = {0, 1, 2};
+    backgroundMesh = graphics::Renderer::GetInstance()->SetupMesh(
+        reinterpret_cast<Byte *>(background_vertices), sizeof(background_vertices),
+        reinterpret_cast<Byte *>(background_indices), 3, graphics::IndexType::UnsignedInt,
+        PositionLayout()
+    );
+    backgroundMaterial->Set("uTopColor", FVec3(0.86f, 0.89f, 0.95f));
+    backgroundMaterial->Set("uBottomColor", FVec3(0.62f, 0.67f, 0.78f));
+
+    constexpr UInt32 segments = 40;
+    std::vector<Float> ground_vertices{0.0f, 0.0f, 0.0f};
+    std::vector<UInt32> ground_indices;
+    for (UInt32 i = 0; i < segments; ++i)
+    {
+        const Float angle = 2.0f * PI * static_cast<Float>(i) / segments;
+        ground_vertices.push_back(std::cos(angle) * 1.4f);
+        ground_vertices.push_back(0.0f);
+        ground_vertices.push_back(std::sin(angle) * 1.4f);
+        ground_indices.push_back(0);
+        ground_indices.push_back(1 + (i + 1) % segments);
+        ground_indices.push_back(1 + i);
+    }
+    groundMesh = graphics::Renderer::GetInstance()->SetupMesh(
+        reinterpret_cast<Byte *>(ground_vertices.data()),
+        static_cast<UInt32>(ground_vertices.size() * sizeof(Float)),
+        reinterpret_cast<Byte *>(ground_indices.data()),
+        static_cast<UInt32>(ground_indices.size()), graphics::IndexType::UnsignedInt,
+        PositionLayout()
+    );
+    groundMaterial->Set("uGroundColor", FVec3(0.78f, 0.8f, 0.86f));
+}
+
+void DesignerApp::RebuildCharacter()
+{
+    const GeneratedCharacter character = GenerateCharacter(config);
+    const std::vector<Float> vertices = GetInterleavedRenderVertices(character.mesh);
+    const auto &indices = character.mesh.indices;
+    triangleCount = ::GetTriangleCount(character.mesh);
+    auto *renderer = graphics::Renderer::GetInstance();
+    const UInt32 vertex_bytes = static_cast<UInt32>(vertices.size() * sizeof(Float));
+
+    if (characterMesh == nullptr)
+    {
+        characterMesh = renderer->SetupMesh(
+            reinterpret_cast<const Byte *>(vertices.data()), vertex_bytes,
+            reinterpret_cast<const Byte *>(indices.data()), static_cast<UInt32>(indices.size()),
+            graphics::IndexType::UnsignedInt, CharacterLayout()
+        );
+    }
+    else
+    {
+        renderer->UpdateMesh(
+            characterMesh, reinterpret_cast<const Byte *>(vertices.data()), vertex_bytes,
+            reinterpret_cast<const Byte *>(indices.data()), static_cast<UInt32>(indices.size())
+        );
+    }
+
+    UploadAtlas(BuildTextureAtlas(config, &facePhoto));
+}
+
+void DesignerApp::UploadAtlas(const TextureAtlas &atlas)
+{
+    glBindTexture(GL_TEXTURE_2D, atlasTextureId);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexSubImage2D(
+        GL_TEXTURE_2D, 0, 0, 0, atlas.width, atlas.height, GL_RGBA, GL_UNSIGNED_BYTE,
+        atlas.rgba.data()
+    );
+}
+
+void DesignerApp::UpdateCamera()
+{
+    const Float aspect =
+        static_cast<Float>(viewportWidth) / static_cast<Float>(std::max(viewportHeight, 1));
+    const FVec3 target(0.0f, orbit.targetY, 0.0f);
+    const FVec3 eye = target + FVec3(std::cos(orbit.pitch) * std::sin(orbit.yaw),
+                                     std::sin(orbit.pitch),
+                                     std::cos(orbit.pitch) * std::cos(orbit.yaw)) *
+                                   orbit.distance;
+    auto &camera = graphics::Renderer::GetInstance()->GetCamera();
+    camera.view = LookAtRightHanded(eye, target, FVec3(0.0f, 1.0f, 0.0f));
+    camera.projection = PerspectiveRightHanded(PI / 6.0f, aspect, 0.05f, 50.0f);
+    camera.position = FVec4(eye.x, eye.y, eye.z, 1.0f);
+}
+
+void DesignerApp::RenderScene()
+{
+    UpdateCamera();
+    glViewport(0, 0, viewportWidth, viewportHeight);
+    auto *renderer = graphics::Renderer::GetInstance();
+    const graphics::Transform identity = graphics::Transform::GetIdentity();
+    renderer->SubmitOpaqueMesh(backgroundMesh, backgroundMaterial.get(), identity);
+    renderer->SubmitOpaqueMesh(groundMesh, groundMaterial.get(), identity);
+    renderer->SubmitOpaqueMesh(characterMesh, characterMaterial.get(), identity);
+
+    if (!readyNotified)
+    {
+        readyNotified = true;
+#ifdef __EMSCRIPTEN__
+        EM_ASM({
+            if (Module.onEngineReady)
+            {
+                Module.onEngineReady();
+            }
+        });
+#endif
+    }
+}
+
+Bool DesignerApp::UpdateLoop(const Double)
+{
+    return true;
+}
+
+Bool DesignerApp::SetConfig(const std::string &json)
+{
+    CharacterConfig next = config;
+    if (!ParseCharacterConfig(json, next))
+    {
+        return false;
+    }
+    config = next;
+    RebuildCharacter();
+    return true;
+}
+
+void DesignerApp::SetFacePhoto(const UInt8 *rgba, const Int32 width, const Int32 height)
+{
+    if (rgba == nullptr || width <= 0 || height <= 0 || width > 2048 || height > 2048)
+    {
+        LOGERROR("Invalid face photo %ix%i", width, height);
+        return;
+    }
+    facePhoto.width = width;
+    facePhoto.height = height;
+    facePhoto.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
+    config.usePhotoFace = true;
+    UploadAtlas(BuildTextureAtlas(config, &facePhoto));
+}
+
+void DesignerApp::ClearFacePhoto()
+{
+    facePhoto = FacePhoto{};
+    config.usePhotoFace = false;
+    UploadAtlas(BuildTextureAtlas(config, nullptr));
+}
+
+void DesignerApp::SetCamera(const OrbitCamera &camera)
+{
+    orbit = camera;
+}
+
+void DesignerApp::Resize(const Int32 width, const Int32 height)
+{
+    viewportWidth = std::max(width, 1);
+    viewportHeight = std::max(height, 1);
+}
+
+UInt32 DesignerApp::ExportGlb()
+{
+    const GeneratedCharacter character = GenerateCharacter(config);
+    const std::vector<UInt8> png = EncodeAtlasPng(BuildTextureAtlas(config, &facePhoto));
+    exportBuffer = WriteCharacterGlb(character, png, SerializeCharacterConfig(config));
+    return static_cast<UInt32>(exportBuffer.size());
+}
+
+UInt32 DesignerApp::ExportAtlasPng()
+{
+    exportBuffer = EncodeAtlasPng(BuildTextureAtlas(config, &facePhoto));
+    return static_cast<UInt32>(exportBuffer.size());
+}
+
+const UInt8 *DesignerApp::GetExportData() const
+{
+    return exportBuffer.data();
+}
+
+UInt32 DesignerApp::GetTriangleCount() const
+{
+    return triangleCount;
+}
+
+std::string DesignerApp::GetConfigJson() const
+{
+    return SerializeCharacterConfig(config);
+}

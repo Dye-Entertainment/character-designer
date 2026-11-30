@@ -1,0 +1,4 @@
+{
+	"vertex": "game://shaders/ground.vs",
+	"fragment": "game://shaders/ground.fs"
+}

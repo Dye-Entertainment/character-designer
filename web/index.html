@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+    <meta name="theme-color" content="#14161d">
+    <meta name="description" content="Design a low poly, rigged, T-pose game character in your browser and export it as a skinned glTF (.glb). Put your own face on it with your camera.">
+    <title>Low Poly Character Designer</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='22' y='6' width='20' height='20' rx='4' fill='%23f1b98d'/%3E%3Crect x='14' y='28' width='36' height='18' rx='3' fill='%233f8cff'/%3E%3Crect x='20' y='46' width='10' height='14' fill='%23323a52'/%3E%3Crect x='34' y='46' width='10' height='14' fill='%23323a52'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+    <section class="viewport" id="viewport">
+        <canvas id="canvas" tabindex="-1" aria-label="3D character preview"></canvas>
+
+        <header class="toolbar">
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <div>
+                    <h1>Character Designer</h1>
+                    <p class="brand-sub">low poly · rigged · T-pose</p>
+                </div>
+            </div>
+            <div class="toolbar-actions">
+                <button class="icon-button" id="randomize" title="Randomize" aria-label="Randomize character">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.4" class="fill"/><circle cx="15.5" cy="15.5" r="1.4" class="fill"/><circle cx="15.5" cy="8.5" r="1.4" class="fill"/><circle cx="8.5" cy="15.5" r="1.4" class="fill"/></svg>
+                </button>
+                <button class="icon-button" id="reset-view" title="Reset view" aria-label="Reset camera view">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4h4"/></svg>
+                </button>
+            </div>
+        </header>
+
+        <div class="view-hint" id="view-hint">Drag to rotate · scroll or pinch to zoom</div>
+
+        <div class="view-presets" role="group" aria-label="Camera presets">
+            <button data-view="front">Front</button>
+            <button data-view="side">Side</button>
+            <button data-view="back">Back</button>
+            <button data-view="face">Face</button>
+        </div>
+
+        <div class="stats" id="stats"></div>
+
+        <div class="loading" id="loading">
+            <div class="loading-card">
+                <div class="spinner" aria-hidden="true"></div>
+                <p id="loading-text">Starting evogine…</p>
+            </div>
+        </div>
+    </section>
+
+    <aside class="panel" id="panel">
+        <nav class="tabs" id="tabs" role="tablist"></nav>
+        <div class="tab-body" id="tab-body"></div>
+        <footer class="export-bar">
+            <button class="primary" id="export-glb">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>
+                Export .glb
+            </button>
+            <button class="secondary" id="export-png" title="Download the texture atlas">Texture .png</button>
+        </footer>
+    </aside>
+</div>
+
+<div class="modal" id="face-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="face-title">
+        <header class="modal-header">
+            <h2 id="face-title">Your face</h2>
+            <button class="icon-button ghost" id="face-close" aria-label="Close">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+        </header>
+
+        <div class="face-step" id="face-step-camera">
+            <div class="camera-frame">
+                <video id="face-video" playsinline muted autoplay></video>
+                <svg class="camera-guide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                    <defs>
+                        <mask id="guide-mask">
+                            <rect width="100" height="100" fill="white"/>
+                            <ellipse cx="50" cy="50" rx="23.5" ry="31" fill="black"/>
+                        </mask>
+                    </defs>
+                    <rect width="100" height="100" fill="rgba(10,12,18,0.55)" mask="url(#guide-mask)"/>
+                    <ellipse cx="50" cy="50" rx="23.5" ry="31" fill="none" stroke="white" stroke-width="0.6" stroke-dasharray="2 1.5"/>
+                    <line x1="34" x2="66" y1="45" y2="45" stroke="rgba(255,255,255,0.5)" stroke-width="0.4"/>
+                </svg>
+                <p class="camera-tip">Fit your face in the oval, eyes on the line</p>
+                <p class="camera-error" id="camera-error" hidden></p>
+            </div>
+            <div class="modal-actions">
+                <label class="secondary file-button">
+                    Upload photo
+                    <input type="file" accept="image/*" id="face-file">
+                </label>
+                <button class="secondary" id="face-flip" title="Switch camera">Switch camera</button>
+                <button class="primary shutter" id="face-shoot">
+                    <span class="shutter-dot" aria-hidden="true"></span>Take photo
+                </button>
+            </div>
+        </div>
+
+        <div class="face-step" id="face-step-adjust" hidden>
+            <div class="adjust-layout">
+                <div class="adjust-preview">
+                    <canvas id="face-adjust-canvas" width="256" height="256" aria-label="Face adjustment preview"></canvas>
+                    <p class="adjust-tip">Drag to move · pinch or scroll to zoom</p>
+                </div>
+                <div class="adjust-controls">
+                    <label class="slider"><span>Zoom</span><input type="range" id="adj-zoom" min="0.3" max="4" step="0.01"></label>
+                    <label class="slider"><span>Rotate</span><input type="range" id="adj-rotate" min="-30" max="30" step="0.5" value="0"></label>
+                    <label class="slider"><span>Brightness</span><input type="range" id="adj-brightness" min="-0.4" max="0.4" step="0.01" value="0"></label>
+                    <label class="slider"><span>Contrast</span><input type="range" id="adj-contrast" min="-0.5" max="0.6" step="0.01" value="0"></label>
+                    <label class="slider"><span>Saturation</span><input type="range" id="adj-saturation" min="-1" max="0.8" step="0.01" value="0"></label>
+                    <label class="slider"><span>Warmth</span><input type="range" id="adj-warmth" min="-0.4" max="0.4" step="0.01" value="0"></label>
+                    <label class="slider"><span>Edge blend</span><input type="range" id="adj-feather" min="0.02" max="0.4" step="0.01" value="0.14"></label>
+                    <label class="slider"><span>Face width</span><input type="range" id="adj-width" min="0.25" max="0.5" step="0.005" value="0.4"></label>
+                    <label class="toggle"><input type="checkbox" id="adj-match-skin" checked><span>Match body skin to photo</span></label>
+                </div>
+            </div>
+            <div class="modal-actions">
+                <button class="secondary" id="face-retake">Retake</button>
+                <button class="primary" id="face-apply">Use this face</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

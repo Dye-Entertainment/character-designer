@@ -1,0 +1,88 @@
+#include "designer_app.h"
+
+#include "compiled/warning_off.h"
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#define WEB_EXPORT EMSCRIPTEN_KEEPALIVE
+#else
+#define WEB_EXPORT
+#endif
+#include "compiled/warning_on.h"
+
+extern "C"
+{
+WEB_EXPORT Int32 cd_set_config(const char *json)
+{
+    auto *app = DesignerApp::GetInstance();
+    return app != nullptr && json != nullptr && app->SetConfig(json) ? 1 : 0;
+}
+
+WEB_EXPORT void cd_set_face_photo(const UInt8 *rgba, const Int32 width, const Int32 height)
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->SetFacePhoto(rgba, width, height);
+    }
+}
+
+WEB_EXPORT void cd_clear_face_photo()
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->ClearFacePhoto();
+    }
+}
+
+WEB_EXPORT void cd_set_camera(const Float yaw, const Float pitch, const Float distance,
+                              const Float target_y)
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->SetCamera(OrbitCamera{yaw, pitch, distance, target_y});
+    }
+}
+
+WEB_EXPORT void cd_resize(const Int32 width, const Int32 height)
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->Resize(width, height);
+    }
+}
+
+WEB_EXPORT UInt32 cd_export_glb()
+{
+    auto *app = DesignerApp::GetInstance();
+    return app != nullptr ? app->ExportGlb() : 0;
+}
+
+WEB_EXPORT UInt32 cd_export_atlas_png()
+{
+    auto *app = DesignerApp::GetInstance();
+    return app != nullptr ? app->ExportAtlasPng() : 0;
+}
+
+WEB_EXPORT const UInt8 *cd_export_data()
+{
+    auto *app = DesignerApp::GetInstance();
+    return app != nullptr ? app->GetExportData() : nullptr;
+}
+
+WEB_EXPORT UInt32 cd_triangle_count()
+{
+    auto *app = DesignerApp::GetInstance();
+    return app != nullptr ? app->GetTriangleCount() : 0;
+}
+
+WEB_EXPORT char *cd_get_config()
+{
+    auto *app = DesignerApp::GetInstance();
+    const std::string json = app != nullptr ? app->GetConfigJson() : std::string("{}");
+    char *result = static_cast<char *>(std::malloc(json.size() + 1));
+    std::memcpy(result, json.c_str(), json.size() + 1);
+    return result;
+}
+}
