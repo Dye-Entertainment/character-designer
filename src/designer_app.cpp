@@ -1,5 +1,6 @@
 #include "designer_app.h"
 #include "character_config_utils.h"
+#include "base_model.h"
 #include "character_generator.h"
 #include "face_scan.h"
 #include "glb_writer.h"
@@ -19,6 +20,7 @@
 
 #include "compiled/warning_off.h"
 #include <glad/glad.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #ifdef __EMSCRIPTEN__
@@ -182,7 +184,9 @@ void DesignerApp::CreateEnvironment()
 
 FaceShape DesignerApp::GetActiveFaceShape() const
 {
-    return config.usePhotoFace && facePhoto.width > 0 ? photoFaceShape : FaceShape{};
+    const Bool has_view = std::any_of(faceViews.begin(), faceViews.end(),
+                                      [](const FacePhoto &view) { return view.width > 0; });
+    return config.usePhotoFace && has_view ? photoFaceShape : FaceShape{};
 }
 
 void DesignerApp::RebuildCharacter()
@@ -283,22 +287,71 @@ Bool DesignerApp::SetConfig(const std::string &json)
 
 void DesignerApp::SetFacePhoto(const UInt8 *rgba, const Int32 width, const Int32 height)
 {
-    if (rgba == nullptr || width <= 0 || height <= 0 || width > 2048 || height > 2048)
+    SetFaceView(static_cast<Int32>(FaceView::FRONT), rgba, width, height);
+    UpdateFace();
+}
+
+void DesignerApp::SetFaceView(const Int32 view, const UInt8 *rgba, const Int32 width,
+                              const Int32 height)
+{
+    if (view < 0 || view >= static_cast<Int32>(FaceView::COUNT))
+    {
+        LOGERROR("Invalid face view %i", view);
+        return;
+    }
+    FacePhoto &photo = faceViews[static_cast<size_t>(view)];
+    if (rgba == nullptr || width <= 0 || height <= 0)
+    {
+        photo = FacePhoto{};
+        return;
+    }
+    if (width > 2048 || height > 2048)
     {
         LOGERROR("Invalid face photo %ix%i", width, height);
         return;
     }
-    facePhoto.width = width;
-    facePhoto.height = height;
-    facePhoto.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
-    photoFaceShape = ScanFacePhoto(facePhoto);
-    ClipPhotoToFace(facePhoto, photoFaceShape);
-    config.usePhotoFace = true;
+    photo.width = width;
+    photo.height = height;
+    photo.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
+}
+
+void DesignerApp::UpdateFace()
+{
+    const FacePhoto &front = faceViews[static_cast<size_t>(FaceView::FRONT)];
+    facePhoto = front;
+    photoFaceShape = front.width > 0 ? ScanFacePhoto(front) : FaceShape{};
+    if (front.width > 0)
+    {
+        ClipPhotoToFace(facePhoto, photoFaceShape);
+    }
+
+    std::vector<ProfileFeatures> sides;
+    Bool has_view = front.width > 0;
+    for (const FaceView view : {FaceView::RIGHT_SIDE, FaceView::LEFT_SIDE})
+    {
+        const FacePhoto &photo = faceViews[static_cast<size_t>(view)];
+        if (photo.width == 0)
+        {
+            continue;
+        }
+        has_view = true;
+        FaceProfile profile;
+        if (ScanFaceProfile(photo, profile))
+        {
+            sides.push_back(ExtractProfileFeatures(profile));
+        }
+    }
+    ApplySideViews(photoFaceShape, sides, GetBaseModel().face.profile);
+    config.usePhotoFace = has_view;
     RebuildCharacter();
 }
 
 void DesignerApp::ClearFacePhoto()
 {
+    for (FacePhoto &view : faceViews)
+    {
+        view = FacePhoto{};
+    }
     facePhoto = FacePhoto{};
     photoFaceShape = FaceShape{};
     config.usePhotoFace = false;
@@ -358,16 +411,20 @@ UInt32 DesignerApp::GetTriangleCount() const
 std::string DesignerApp::GetFaceShapeJson() const
 {
     const FaceShape shape = GetActiveFaceShape();
-    char buffer[512];
+    char buffer[768];
     std::snprintf(
         buffer, sizeof(buffer),
         "{\"browV\":%.3f,\"eyeV\":%.3f,\"eyeHalfSpacing\":%.3f,\"noseV\":%.3f,"
-        "\"noseHalfWidth\":%.3f,\"noseDepth\":%.3f,\"mouthV\":%.3f,\"mouthHalfWidth\":%.3f,"
-        "\"chinV\":%.3f,\"foreheadWidth\":%.3f,\"cheekWidth\":%.3f,\"jawWidth\":%.3f,"
-        "\"chinWidth\":%.3f,\"chinDepth\":%.3f}",
+        "\"noseHalfWidth\":%.3f,\"mouthV\":%.3f,\"mouthHalfWidth\":%.3f,\"chinV\":%.3f,"
+        "\"foreheadWidth\":%.3f,\"cheekWidth\":%.3f,\"jawWidth\":%.3f,\"chinWidth\":%.3f,"
+        "\"noseDepth\":%.3f,\"browForward\":%.3f,\"lipForward\":%.3f,\"chinForward\":%.3f,"
+        "\"headLength\":%.3f,\"sideViews\":%i,\"unitMm\":%.2f}",
         shape.browV, shape.eyeV, shape.eyeHalfSpacing, shape.noseV, shape.noseHalfWidth,
-        shape.noseDepth, shape.mouthV, shape.mouthHalfWidth, shape.chinV, shape.foreheadWidth,
-        shape.cheekWidth, shape.jawWidth, shape.chinWidth, shape.chinDepth
+        shape.mouthV, shape.mouthHalfWidth, shape.chinV, shape.foreheadWidth, shape.cheekWidth,
+        shape.jawWidth, shape.chinWidth, shape.noseDepth, shape.browForward, shape.lipForward,
+        shape.chinForward, shape.headLength, shape.sideViews,
+        // Size of the side view offsets (eye-to-mouth heights) on this character, in mm.
+        GetBaseModel().face.profileUnit * 1000.0f * config.height * config.headSize
     );
     return buffer;
 }

@@ -1,5 +1,6 @@
 #include "base_model.h"
 #include "character_config.h"
+#include "face_scan.h"
 #include "utils/logger.h"
 
 #include "compiled/warning_off.h"
@@ -128,6 +129,43 @@ FVec3 FindHeadPoint(const BaseModel &model, const Float u, const Float v)
     return model.joints[static_cast<size_t>(JointId::HEAD)] + FVec3(0.0f, 0.08f, 0.1f);
 }
 
+// Side outline of the head mesh: per row the front-most and back-most point of the slice
+// through the head at that height, the way a side view photo shows it.
+FaceProfile MeasureHeadProfile(const BaseModel &model, const Float eye_y, const Float unit)
+{
+    FaceProfile profile;
+    for (Int32 row = 0; row < PROFILE_ROWS; ++row)
+    {
+        const Float y = eye_y - (PROFILE_T0 + static_cast<Float>(row) * PROFILE_DT) * unit;
+        for (const BaseMeshPart &part : model.parts)
+        {
+            if (part.part != BasePart::HEAD)
+            {
+                continue;
+            }
+            for (size_t i = 0; i + 2 < part.triangles.size(); i += 3)
+            {
+                for (size_t edge = 0; edge < 3; ++edge)
+                {
+                    const FVec3 &a = part.vertices[part.triangles[i + edge]].position;
+                    const FVec3 &b = part.vertices[part.triangles[i + (edge + 1) % 3]].position;
+                    if ((a.y - y) * (b.y - y) > 0.0f || std::fabs(a.y - b.y) < 1e-6f)
+                    {
+                        continue;
+                    }
+                    const Float z = (a.z + (b.z - a.z) * (y - a.y) / (b.y - a.y)) / unit;
+                    const size_t r = static_cast<size_t>(row);
+                    profile.front[r] = profile.hasFront[r] ? std::max(profile.front[r], z) : z;
+                    profile.back[r] = profile.hasBack[r] ? std::min(profile.back[r], z) : z;
+                    profile.hasFront[r] = true;
+                    profile.hasBack[r] = true;
+                }
+            }
+        }
+    }
+    return profile;
+}
+
 Bool LoadBaseModel(BaseModel &model)
 {
     const std::string directory = MODEL_DIRECTORY;
@@ -236,6 +274,14 @@ Bool LoadBaseModel(BaseModel &model)
     face.mouth = FindHeadPoint(model, face.centerU, face.mouthV);
     face.chin = FindHeadPoint(model, face.centerU, face.chinV);
     face.hairline = FindHeadPoint(model, face.centerU, face.hairlineV);
+    face.profileEyeY = (face.leftEye.y + face.rightEye.y) * 0.5f;
+    face.profileUnit = std::max(face.profileEyeY - face.mouth.y, 0.02f);
+    face.profile =
+        ExtractProfileFeatures(MeasureHeadProfile(model, face.profileEyeY, face.profileUnit));
+    if (!face.profile.valid)
+    {
+        LOGERROR("The base model's face profile could not be measured; side views are ignored");
+    }
 
     Int32 regions_width = 0;
     Int32 regions_height = 0;
@@ -323,6 +369,55 @@ FVec3 LegAxis(const BaseModel &model, const Bool left, const Float y)
 Float CrotchHeight(const BaseModel &model)
 {
     return BaseJoint(model, JointId::HIPS).y - 0.08f;
+}
+
+// Smooth bump: 1 at center, 0 at center +- half_width and beyond.
+Float Bump(const Float t, const Float center, const Float half_width)
+{
+    const Float d = (t - center) / half_width;
+    const Float k = std::max(0.0f, 1.0f - d * d);
+    return k * k;
+}
+
+// Moves the face forward or back where the side views differ from the base character's
+// profile: the nose tip out or in, and the brow, lips and chin forward or back. A longer or
+// shorter head stretches the back of the skull.
+FVec3 ApplyFaceDepth(const BaseModel &model, const FaceShape &face, const FVec3 &position)
+{
+    if (face.sideViews == 0 || !model.face.profile.valid)
+    {
+        return position;
+    }
+    const BaseFaceLandmarks &lm = model.face;
+    const ProfileFeatures &base = lm.profile;
+    const Float unit = lm.profileUnit;
+    FVec3 p = position;
+    const Float t = (lm.profileEyeY - p.y) / unit;
+    const Float x = std::fabs(p.x);
+    const FVec3 head = BaseJoint(model, JointId::HEAD);
+    const Float neck_y = BaseJoint(model, JointId::NECK).y;
+    const Float above_neck = SmoothStep(neck_y, neck_y + 0.015f, p.y);
+    const Float front = SmoothStep(head.z + 0.04f, head.z + 0.08f, p.z) * above_neck;
+
+    // Nose: scale how far it stands out of the line from the top of the nose to the lips.
+    const Float span = std::max(base.lipsT, 0.5f);
+    const Float line = (base.sellion + (base.lips - base.sellion) * std::clamp(t / span, 0.0f, 1.0f)) * unit;
+    const Float nose_rows =
+        SmoothStep(0.05f, 0.3f, t) * (1.0f - SmoothStep(base.noseT + 0.08f, base.noseT + 0.2f, t));
+    const Float nose = nose_rows * (1.0f - SmoothStep(0.012f, 0.03f, x)) * front;
+    Float dz = std::max(0.0f, p.z - line) * (face.noseDepth - 1.0f) * nose;
+
+    dz += face.browForward * unit * Bump(t, base.browT, 0.35f) * (1.0f - SmoothStep(0.05f, 0.08f, x)) * front;
+    dz += face.lipForward * unit * Bump(t, base.lipsT, 0.3f) * (1.0f - SmoothStep(0.03f, 0.05f, x)) * front;
+    dz += face.chinForward * unit * Bump(t, base.chinT, 0.45f) * (1.0f - SmoothStep(0.035f, 0.07f, x)) * front;
+    p.z += dz;
+
+    if (p.z < head.z)
+    {
+        const Float stretch = 1.0f + (face.headLength - 1.0f) * above_neck;
+        p.z = head.z + (p.z - head.z) * stretch;
+    }
+    return p;
 }
 
 // Face width multiplier (scanned photo against the default face) at height y of the head.
@@ -422,7 +517,9 @@ FVec3 DeformBasePoint(
     {
     case BasePart::HEAD:
     {
-        // Face shape: widen or narrow the face rows, most at the front of the face.
+        // Face shape: the depths from the side views, then widen or narrow the face rows,
+        // most at the front of the face.
+        p = ApplyFaceDepth(model, face, p);
         const Float frontness = SmoothStep(-0.04f, 0.06f, p.z);
         p.x *= 1.0f + (FaceWidthAt(model, face, p.y) - 1.0f) * frontness;
         const FVec3 pivot = BaseJoint(model, JointId::HEAD);

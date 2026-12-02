@@ -1,8 +1,10 @@
-import { FaceCapture, decodeFaceDataUrl } from './face-capture.js';
+import { FACE_VIEWS, FaceCapture, decodeFaceDataUrl } from './face-capture.js';
 
 // v2: the base character model (CHAR-2) has new default colours and styles.
 const STORAGE_CONFIG = 'character-designer.config.v2';
 const STORAGE_FACE = 'character-designer.face.v1';
+// Side views of the face scan (CHAR-3): { right, left } aligned pictures as data URLs.
+const STORAGE_FACE_SIDES = 'character-designer.face-sides.v1';
 const STORAGE_RETRO = 'character-designer.retro.v1';
 // Height in pixels of the low resolution PS1 style render, scaled up with nearest filtering.
 const RETRO_HEIGHT = 300;
@@ -90,7 +92,9 @@ const HALF_FOV_TAN = Math.tan(Math.PI / 12);
 const MIN_DISTANCE = 0.7;
 
 let config = loadConfig();
-let faceDataUrl = localStorage.getItem(STORAGE_FACE);
+let faceDataUrls = loadFaceDataUrls();
+// Decoded pictures of the applied face views (what the engine has outside the face dialog).
+let appliedViews = { front: null, right: null, left: null };
 let retro = localStorage.getItem(STORAGE_RETRO) !== 'off';
 let activeTab = 'body';
 let api = null;
@@ -99,9 +103,42 @@ let pushTimer = 0;
 const camera = { yaw: 0.3, pitch: 0.1, distance: 4.2, focus: 0.5 };
 const cameraTarget = { ...camera };
 
+// The element the 3D canvas is in: the viewport, or the head preview of the face dialog.
+function canvasHost() {
+    return $('canvas').parentElement;
+}
+
 function viewportAspect() {
-    const viewport = $('viewport');
-    return Math.max(0.2, viewport.clientWidth / Math.max(1, viewport.clientHeight));
+    const host = canvasHost();
+    return Math.max(0.2, host.clientWidth / Math.max(1, host.clientHeight));
+}
+
+function loadFaceDataUrls() {
+    let sides = {};
+    try {
+        sides = JSON.parse(localStorage.getItem(STORAGE_FACE_SIDES) || '{}') || {};
+    } catch {
+        localStorage.removeItem(STORAGE_FACE_SIDES);
+    }
+    return { front: localStorage.getItem(STORAGE_FACE), right: sides.right || null, left: sides.left || null };
+}
+
+function saveFaceDataUrls() {
+    try {
+        if (faceDataUrls.front) localStorage.setItem(STORAGE_FACE, faceDataUrls.front);
+        else localStorage.removeItem(STORAGE_FACE);
+        if (faceDataUrls.right || faceDataUrls.left) {
+            localStorage.setItem(STORAGE_FACE_SIDES, JSON.stringify({ right: faceDataUrls.right, left: faceDataUrls.left }));
+        } else {
+            localStorage.removeItem(STORAGE_FACE_SIDES);
+        }
+    } catch {
+        // Storage can be full or disabled; the face still works for this session.
+    }
+}
+
+function hasFaceViews() {
+    return FACE_VIEWS.some((view) => faceDataUrls[view.id]);
 }
 
 function fitDistance() {
@@ -249,27 +286,35 @@ function slider(label, key, min, max, step) {
 }
 
 function faceCard() {
-    const thumb = el('div', { class: 'face-thumb' });
-    if (config.usePhotoFace && faceDataUrl) {
-        thumb.style.backgroundImage = `url(${faceDataUrl})`;
-    } else {
-        thumb.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5V7a2 2 0 0 1 2-2h2.2l1.4-2h4.8l1.4 2H18a2 2 0 0 1 2 2v1.5"/><rect x="4" y="8.5" width="16" height="11.5" rx="2"/><circle cx="12" cy="14" r="3.2"/></svg>';
+    const thumbs = el('div', { class: 'face-thumbs' });
+    for (const view of FACE_VIEWS) {
+        const thumb = el('div', { class: 'face-thumb', title: view.label });
+        const url = config.usePhotoFace ? faceDataUrls[view.id] : null;
+        if (url) {
+            thumb.style.backgroundImage = `url(${url})`;
+        } else {
+            thumb.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5V7a2 2 0 0 1 2-2h2.2l1.4-2h4.8l1.4 2H18a2 2 0 0 1 2 2v1.5"/><rect x="4" y="8.5" width="16" height="11.5" rx="2"/><circle cx="12" cy="14" r="3.2"/></svg>';
+        }
+        thumbs.append(el('div', { class: 'face-thumb-item' }, [thumb, el('span', { text: view.label })]));
     }
+    const scanned = config.usePhotoFace && hasFaceViews();
     const buttons = el('div', { class: 'row' }, [
         el('button', {
             class: 'primary small',
-            text: config.usePhotoFace ? 'New photo' : 'Use my face',
-            onclick: () => faceCapture.open(),
+            text: scanned ? 'Edit face scan' : 'Scan my face',
+            onclick: () => openFaceCapture(),
         }),
     ]);
-    if (config.usePhotoFace) {
+    if (scanned) {
         buttons.append(el('button', {
             class: 'secondary small',
-            text: 'Remove photo',
+            text: 'Remove scan',
             onclick: () => {
                 config.usePhotoFace = false;
-                faceDataUrl = null;
-                localStorage.removeItem(STORAGE_FACE);
+                faceDataUrls = { front: null, right: null, left: null };
+                appliedViews = { front: null, right: null, left: null };
+                saveFaceDataUrls();
+                faceCapture.setSavedViews(appliedViews);
                 if (api) api.clearFacePhoto();
                 pushConfig();
                 renderTab();
@@ -277,11 +322,11 @@ function faceCard() {
         }));
     }
     return el('div', { class: 'face-card' }, [
-        thumb,
-        el('div', {}, [
-            el('p', { text: config.usePhotoFace ? 'Your photo is on the face: your eyes, mouth and chin are lined up with the model\'s, its colors are matched to the skin, and the face takes the width of your forehead, cheeks and jaw.' : 'Take a picture with your camera (or upload one) and put your face on the character.' }),
-            buttons,
-        ]),
+        thumbs,
+        el('p', { text: scanned
+            ? 'Your face scan is on the head: the front picture is on the face, lined up with the model\'s eyes, mouth and chin and matched to the skin; it sets the width of the forehead, cheeks and jaw. Side views set the nose, brow, lips, chin and head length.'
+            : 'Take or upload pictures of your face from the front and the sides (or a reference sheet). The head is shaped from them and the front picture is put on the face.' }),
+        buttons,
     ]);
 }
 
@@ -448,31 +493,124 @@ function exportPng() {
     download(readExport(size), 'character_texture.png', 'image/png');
 }
 
-function sendFace(face) {
+// Sends the face views ({ front, right, left }, each { rgba, width, height } or null) to the
+// engine, which scans them and rebuilds the head.
+function sendFaceViews(views) {
     if (!api) return;
-    const bytes = face.width * face.height * 4;
-    const pointer = Module._malloc(bytes);
-    Module.HEAPU8.set(face.rgba.subarray(0, bytes), pointer);
-    api.setFacePhoto(pointer, face.width, face.height);
+    for (const view of FACE_VIEWS) {
+        const picture = views[view.id];
+        if (!picture) {
+            api.setFaceView(view.engine, 0, 0, 0);
+            continue;
+        }
+        const bytes = picture.width * picture.height * 4;
+        const pointer = Module._malloc(bytes);
+        Module.HEAPU8.set(picture.rgba.subarray(0, bytes), pointer);
+        api.setFaceView(view.engine, pointer, picture.width, picture.height);
+        Module._free(pointer);
+    }
+    api.updateFace();
+}
+
+function readFaceShape() {
+    const pointer = api.getFaceShape();
+    const json = Module.UTF8ToString(pointer);
     Module._free(pointer);
+    return JSON.parse(json);
+}
+
+// Readout of what the scan measured, shown under the 3D head in the face dialog.
+function describeFaceScan(views) {
+    const shape = readFaceShape();
+    const percent = (value) => `${Math.round(value * 100)}%`;
+    const millimetres = (value) => {
+        const mm = Math.round(value * shape.unitMm);
+        return `${mm > 0 ? '+' : mm < 0 ? '−' : '±'}${Math.abs(mm)} mm`;
+    };
+    const lines = [];
+    if (views.front) {
+        lines.push(`Front: forehead ${percent(shape.foreheadWidth / 0.97)}, cheeks ${percent(shape.cheekWidth)}, jaw ${percent(shape.jawWidth / 0.9)} wide.`);
+    } else {
+        lines.push('Add a front picture to put your face on the head.');
+    }
+    const sides = ['right', 'left'].filter((id) => views[id]).length;
+    if (sides === 0) {
+        lines.push('Add a side view to shape the nose, brow, lips, chin and head length.');
+    } else if (shape.sideViews === 0) {
+        lines.push('No face outline found in the side view. Mirror it so the face looks right, put the eyes and mouth on the lines and the nose on the dotted line; a plain background works best.');
+    } else {
+        lines.push(`Side: nose ${percent(shape.noseDepth)}, brow ${millimetres(shape.browForward)}, lips ${millimetres(shape.lipForward)}, chin ${millimetres(shape.chinForward)}, head length ${percent(shape.headLength)}.`);
+        if (shape.sideViews < sides) lines.push('The face outline was found in only one of the side views.');
+    }
+    return lines.join(' ');
+}
+
+let faceDialogSkin = null;
+
+function moveCanvas(host) {
+    const canvas = $('canvas');
+    if (canvas.parentElement === host) return;
+    host.prepend(canvas);
+    applyCanvasSize();
+}
+
+// The head preview of the face dialog shows the side the selected view sees.
+const FACE_PREVIEW_YAW = { front: 0, right: -1.25, left: 1.25 };
+const FACE_PREVIEW_DISTANCE = 0.85;
+
+function openFaceCapture() {
+    faceDialogSkin = config.skinColor;
+    faceCapture.open('front');
+    moveCanvas($('face-head-preview'));
+    setView('face');
+    cameraTarget.distance = FACE_PREVIEW_DISTANCE;
+    Object.assign(camera, cameraTarget);
+}
+
+function closeFaceDialog() {
+    moveCanvas($('viewport'));
+    setView('face');
 }
 
 const faceCapture = new FaceCapture({
-    onApply: (face) => {
-        faceDataUrl = face.dataUrl;
-        try {
-            localStorage.setItem(STORAGE_FACE, face.dataUrl);
-        } catch {
+    onViewChange: (id) => {
+        cameraTarget.yaw = FACE_PREVIEW_YAW[id];
+        cameraTarget.pitch = 0.04;
+    },
+    onPreview: (views) => {
+        if (!api) return;
+        const skin = views.skinHex || faceDialogSkin;
+        if (skin !== config.skinColor) {
+            config.skinColor = skin;
+            api.setConfig(JSON.stringify(config));
         }
-        config.usePhotoFace = true;
-        if (face.skinHex) config.skinColor = face.skinHex;
+        sendFaceViews(views);
+        faceCapture.showScanResult(describeFaceScan(views));
+    },
+    onCancel: () => {
+        config.skinColor = faceDialogSkin ?? config.skinColor;
+        if (api) {
+            api.setConfig(JSON.stringify(config));
+            sendFaceViews(appliedViews);
+        }
+        faceCapture.setSavedViews(appliedViews);
+        closeFaceDialog();
+    },
+    onApply: (views) => {
+        for (const view of FACE_VIEWS) {
+            faceDataUrls[view.id] = views[view.id] ? views[view.id].dataUrl : null;
+            appliedViews[view.id] = views[view.id] ? { rgba: views[view.id].rgba, width: views[view.id].width, height: views[view.id].height } : null;
+        }
+        saveFaceDataUrls();
+        config.usePhotoFace = hasFaceViews();
+        if (views.skinHex) config.skinColor = views.skinHex;
         pushConfig();
-        sendFace(face);
+        sendFaceViews(appliedViews);
+        closeFaceDialog();
         activeTab = 'face';
         renderTabs();
         renderTab();
-        setView('face');
-        toast('Face applied');
+        toast(config.usePhotoFace ? 'Face scan applied' : 'Face scan removed');
     },
 });
 
@@ -558,30 +696,35 @@ function cameraLoop() {
     requestAnimationFrame(cameraLoop);
 }
 
-function setupResize() {
+function applyCanvasSize() {
     const canvas = $('canvas');
-    const viewport = $('viewport');
-    const apply = () => {
-        const fullRatio = Math.min(window.devicePixelRatio || 1, 2);
-        const ratio = retro ? Math.min(fullRatio, RETRO_HEIGHT / Math.max(1, viewport.clientHeight)) : fullRatio;
-        canvas.classList.toggle('retro', retro);
-        const width = Math.max(1, Math.round(viewport.clientWidth * ratio));
-        const height = Math.max(1, Math.round(viewport.clientHeight * ratio));
-        if (canvas.width !== width || canvas.height !== height) {
-            canvas.width = width;
-            canvas.height = height;
-        }
-        if (api) api.resize(width, height);
-    };
-    new ResizeObserver(apply).observe(viewport);
-    window.addEventListener('orientationchange', () => setTimeout(apply, 250));
-    return apply;
+    const host = canvasHost();
+    const fullRatio = Math.min(window.devicePixelRatio || 1, 2);
+    const ratio = retro ? Math.min(fullRatio, RETRO_HEIGHT / Math.max(1, host.clientHeight)) : fullRatio;
+    canvas.classList.toggle('retro', retro);
+    const width = Math.max(1, Math.round(host.clientWidth * ratio));
+    const height = Math.max(1, Math.round(host.clientHeight * ratio));
+    if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+    }
+    if (api) api.resize(width, height);
+}
+
+function setupResize() {
+    const observer = new ResizeObserver(() => applyCanvasSize());
+    observer.observe($('viewport'));
+    observer.observe($('face-head-preview'));
+    window.addEventListener('orientationchange', () => setTimeout(applyCanvasSize, 250));
+    return applyCanvasSize;
 }
 
 async function onEngineReady(applySize) {
     api = {
         setConfig: Module.cwrap('cd_set_config', 'number', ['string']),
-        setFacePhoto: Module.cwrap('cd_set_face_photo', null, ['number', 'number', 'number']),
+        setFaceView: Module.cwrap('cd_set_face_view', null, ['number', 'number', 'number', 'number']),
+        updateFace: Module.cwrap('cd_update_face', null, []),
+        getFaceShape: Module.cwrap('cd_get_face_shape', 'number', []),
         clearFacePhoto: Module.cwrap('cd_clear_face_photo', null, []),
         setCamera: Module.cwrap('cd_set_camera', null, ['number', 'number', 'number', 'number']),
         resize: Module.cwrap('cd_resize', null, ['number', 'number']),
@@ -591,15 +734,21 @@ async function onEngineReady(applySize) {
         exportData: Module.cwrap('cd_export_data', 'number', []),
         triangleCount: Module.cwrap('cd_triangle_count', 'number', []),
     };
-    window.characterDesigner = { api, getConfig: () => structuredClone(config) };
+    window.characterDesigner = { api, getConfig: () => structuredClone(config), openFaceCapture, faceCapture, readFaceShape };
     api.setRetro(retro ? 1 : 0);
     applySize();
     api.setConfig(JSON.stringify(config));
-    if (config.usePhotoFace && faceDataUrl) {
+    if (config.usePhotoFace && hasFaceViews()) {
         try {
-            sendFace(await decodeFaceDataUrl(faceDataUrl));
+            for (const view of FACE_VIEWS) {
+                const url = faceDataUrls[view.id];
+                appliedViews[view.id] = url ? await decodeFaceDataUrl(url) : null;
+            }
+            faceCapture.setSavedViews(appliedViews);
+            sendFaceViews(appliedViews);
         } catch {
             config.usePhotoFace = false;
+            appliedViews = { front: null, right: null, left: null };
         }
     }
     updateStats();

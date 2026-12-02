@@ -66,65 +66,88 @@
 </div>
 
 <div class="modal" id="face-modal" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="face-title">
+    <div class="modal-card scan-card" role="dialog" aria-modal="true" aria-labelledby="face-title">
         <header class="modal-header">
-            <h2 id="face-title">Your face</h2>
+            <h2 id="face-title">Face scan</h2>
             <button class="icon-button ghost" id="face-close" aria-label="Close">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
             </button>
         </header>
+        <p class="scan-intro">Take or upload pictures of your face from the front and from the sides. One picture with several views, like a reference sheet, works too: use it for every view and move it to the matching head. The front picture goes on the face; the side views shape the nose, brow, lips, chin and the length of the head.</p>
 
-        <div class="face-step" id="face-step-camera">
-            <div class="camera-frame">
-                <video id="face-video" playsinline muted autoplay></video>
-                <svg class="camera-guide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                    <defs>
-                        <mask id="guide-mask">
-                            <rect width="100" height="100" fill="white"/>
-                            <ellipse cx="50" cy="50" rx="23.5" ry="31" fill="black"/>
-                        </mask>
-                    </defs>
-                    <rect width="100" height="100" fill="rgba(10,12,18,0.55)" mask="url(#guide-mask)"/>
-                    <ellipse cx="50" cy="50" rx="23.5" ry="31" fill="none" stroke="white" stroke-width="0.6" stroke-dasharray="2 1.5"/>
-                    <line x1="34" x2="66" y1="45" y2="45" stroke="rgba(255,255,255,0.5)" stroke-width="0.4"/>
-                </svg>
-                <p class="camera-tip">Fit your face in the oval, eyes on the line</p>
-                <p class="camera-error" id="camera-error" hidden></p>
+        <div class="view-tabs" id="face-views" role="tablist" aria-label="Face views"></div>
+
+        <div class="scan-layout">
+            <div class="scan-source">
+                <div class="face-step" id="face-step-camera">
+                    <div class="camera-frame">
+                        <video id="face-video" playsinline muted autoplay></video>
+                        <svg class="camera-guide" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                            <defs>
+                                <mask id="guide-mask">
+                                    <rect width="100" height="100" fill="white"/>
+                                    <ellipse cx="50" cy="50" rx="23.5" ry="31" fill="black"/>
+                                </mask>
+                            </defs>
+                            <rect width="100" height="100" fill="rgba(10,12,18,0.55)" mask="url(#guide-mask)"/>
+                            <ellipse cx="50" cy="50" rx="23.5" ry="31" fill="none" stroke="white" stroke-width="0.6" stroke-dasharray="2 1.5"/>
+                            <line x1="34" x2="66" y1="45" y2="45" stroke="rgba(255,255,255,0.5)" stroke-width="0.4"/>
+                        </svg>
+                        <p class="camera-tip" id="camera-tip">Fit your face in the oval, eyes on the line</p>
+                        <p class="camera-error" id="camera-error" hidden></p>
+                    </div>
+                    <div class="modal-actions">
+                        <button class="secondary" id="face-reuse" hidden>Same picture</button>
+                        <label class="secondary file-button">
+                            Upload picture
+                            <input type="file" accept="image/*" id="face-file">
+                        </label>
+                        <button class="secondary" id="face-flip" title="Switch camera">Switch camera</button>
+                        <button class="primary shutter" id="face-shoot">
+                            <span class="shutter-dot" aria-hidden="true"></span>Take photo
+                        </button>
+                    </div>
+                </div>
+
+                <div class="face-step" id="face-step-adjust" hidden>
+                    <div class="adjust-preview">
+                        <canvas id="face-adjust-canvas" width="256" height="256" aria-label="Picture adjustment"></canvas>
+                        <p class="adjust-tip">Drag to move · pinch or scroll to zoom · eyes and mouth on the lines</p>
+                    </div>
+                    <div class="modal-actions">
+                        <button class="secondary" id="face-remove">Remove view</button>
+                        <button class="secondary" id="face-retake">New picture</button>
+                    </div>
+                </div>
             </div>
-            <div class="modal-actions">
-                <label class="secondary file-button">
-                    Upload photo
-                    <input type="file" accept="image/*" id="face-file">
-                </label>
-                <button class="secondary" id="face-flip" title="Switch camera">Switch camera</button>
-                <button class="primary shutter" id="face-shoot">
-                    <span class="shutter-dot" aria-hidden="true"></span>Take photo
-                </button>
+
+            <div class="scan-head">
+                <div class="head-preview" id="face-head-preview">
+                    <span class="head-preview-label">3D head · drag to turn</span>
+                </div>
+                <p class="scan-info" id="face-scan-info"></p>
             </div>
         </div>
 
-        <div class="face-step" id="face-step-adjust" hidden>
-            <div class="adjust-layout">
-                <div class="adjust-preview">
-                    <canvas id="face-adjust-canvas" width="256" height="256" aria-label="Face adjustment preview"></canvas>
-                    <p class="adjust-tip">Drag to move · pinch or scroll to zoom</p>
-                </div>
-                <div class="adjust-controls">
-                    <label class="slider"><span>Zoom</span><input type="range" id="adj-zoom" min="0.3" max="4" step="0.01"></label>
-                    <label class="slider"><span>Rotate</span><input type="range" id="adj-rotate" min="-30" max="30" step="0.5" value="0"></label>
-                    <label class="slider"><span>Brightness</span><input type="range" id="adj-brightness" min="-0.4" max="0.4" step="0.01" value="0"></label>
-                    <label class="slider"><span>Contrast</span><input type="range" id="adj-contrast" min="-0.5" max="0.6" step="0.01" value="0"></label>
-                    <label class="slider"><span>Saturation</span><input type="range" id="adj-saturation" min="-1" max="0.8" step="0.01" value="0"></label>
-                    <label class="slider"><span>Warmth</span><input type="range" id="adj-warmth" min="-0.4" max="0.4" step="0.01" value="0"></label>
-                    <label class="slider"><span>Edge blend</span><input type="range" id="adj-feather" min="0.02" max="0.4" step="0.01" value="0.14"></label>
-                    <label class="slider"><span>Face width</span><input type="range" id="adj-width" min="0.25" max="0.5" step="0.005" value="0.4"></label>
-                    <label class="toggle"><input type="checkbox" id="adj-match-skin" checked><span>Match body skin to photo</span></label>
-                </div>
+        <div class="adjust-controls" id="face-controls" hidden>
+            <label class="slider"><span>Zoom</span><input type="range" id="adj-zoom" min="0.3" max="6" step="0.01"></label>
+            <label class="slider"><span>Rotate</span><input type="range" id="adj-rotate" min="-30" max="30" step="0.5" value="0"></label>
+            <label class="slider front-only"><span>Brightness</span><input type="range" id="adj-brightness" min="-0.4" max="0.4" step="0.01" value="0"></label>
+            <label class="slider front-only"><span>Contrast</span><input type="range" id="adj-contrast" min="-0.5" max="0.6" step="0.01" value="0"></label>
+            <label class="slider front-only"><span>Saturation</span><input type="range" id="adj-saturation" min="-1" max="0.8" step="0.01" value="0"></label>
+            <label class="slider front-only"><span>Warmth</span><input type="range" id="adj-warmth" min="-0.4" max="0.4" step="0.01" value="0"></label>
+            <label class="slider front-only"><span>Edge blend</span><input type="range" id="adj-feather" min="0.02" max="0.4" step="0.01" value="0.14"></label>
+            <label class="slider front-only"><span>Face width</span><input type="range" id="adj-width" min="0.25" max="0.5" step="0.005" value="0.4"></label>
+            <label class="toggle front-only"><input type="checkbox" id="adj-match-skin" checked><span>Match body skin to photo</span></label>
+            <div class="side-only">
+                <button class="secondary small" id="adj-mirror">Mirror picture</button>
+                <span class="info">The face must look to the right, nose on the dotted line.</span>
             </div>
-            <div class="modal-actions">
-                <button class="secondary" id="face-retake">Retake</button>
-                <button class="primary" id="face-apply">Use this face</button>
-            </div>
+        </div>
+
+        <div class="modal-actions scan-actions">
+            <button class="secondary" id="face-cancel">Cancel</button>
+            <button class="primary" id="face-apply">Use this face</button>
         </div>
     </div>
 </div>

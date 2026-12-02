@@ -28,6 +28,25 @@ WEB_EXPORT void cd_set_face_photo(const UInt8 *rgba, const Int32 width, const In
     }
 }
 
+// view: 0 front, 1 right side, 2 left side (side views look to the right of the image). A null
+// pointer clears the view. Call cd_update_face afterwards to rebuild the head.
+WEB_EXPORT void cd_set_face_view(const Int32 view, const UInt8 *rgba, const Int32 width,
+                                 const Int32 height)
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->SetFaceView(view, rgba, width, height);
+    }
+}
+
+WEB_EXPORT void cd_update_face()
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->UpdateFace();
+    }
+}
+
 WEB_EXPORT void cd_clear_face_photo()
 {
     if (auto *app = DesignerApp::GetInstance())

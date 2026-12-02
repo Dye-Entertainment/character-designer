@@ -10,6 +10,7 @@
 #include "resource/mesh.h"
 
 #include "compiled/warning_off.h"
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,6 +24,17 @@ struct OrbitCamera
     Float targetY = 0.9f;
 };
 
+// The face views the head is built from: the front photo (put on the face texture and giving
+// the face widths) and side views from the right and the left (giving the depths). All are
+// aligned by the web face capture; side views always look to the right of the image.
+enum class FaceView : Int32
+{
+    FRONT,
+    RIGHT_SIDE,
+    LEFT_SIDE,
+    COUNT
+};
+
 class DesignerApp final : public GameApplication
 {
   public:
@@ -33,6 +45,10 @@ class DesignerApp final : public GameApplication
 
     Bool SetConfig(const std::string &json);
     void SetFacePhoto(const UInt8 *rgba, const Int32 width, const Int32 height);
+    // Stores one view of the face (FaceView); null pixels clear it. UpdateFace scans the stored
+    // views and rebuilds the head.
+    void SetFaceView(const Int32 view, const UInt8 *rgba, const Int32 width, const Int32 height);
+    void UpdateFace();
     void ClearFacePhoto();
     void SetCamera(const OrbitCamera &camera);
     void Resize(const Int32 width, const Int32 height);
@@ -54,7 +70,8 @@ class DesignerApp final : public GameApplication
     void CreateEnvironment();
 
     CharacterConfig config;
-    FacePhoto facePhoto;
+    std::array<FacePhoto, static_cast<size_t>(FaceView::COUNT)> faceViews;
+    FacePhoto facePhoto; // the front view, clipped to the face
     FaceShape photoFaceShape;
     OrbitCamera orbit;
     Int32 viewportWidth = 960;

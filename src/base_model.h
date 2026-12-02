@@ -77,6 +77,12 @@ struct BaseFaceLandmarks
     FVec3 mouth{0.0f, 0.0f, 0.0f};
     FVec3 chin{0.0f, 0.0f, 0.0f};
     FVec3 hairline{0.0f, 0.0f, 0.0f};
+
+    // The head's side outline, measured like a side view photo (ScanFaceProfile): rows and
+    // depths are in eye-to-mouth heights (profileUnit metres) below the eyes (at profileEyeY).
+    Float profileEyeY = 0.0f;
+    Float profileUnit = 0.06f;
+    ProfileFeatures profile;
 };
 
 struct BaseTexel

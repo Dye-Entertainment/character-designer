@@ -2,6 +2,20 @@ const OUTPUT_SIZE = 256;
 const GUIDE_FRACTION = 0.62;
 const FACE_CENTER_Y = 0.52;
 const FACE_RADIUS_Y = 0.47;
+// Guide lines shared by all views (the engine's face scan expects them: face_scan.h).
+const EYE_LINE = 0.45;
+const MOUTH_LINE = 0.7;
+// Side views look to the right with the nose tip near this line.
+const PROFILE_NOSE_X = 0.74;
+const PREVIEW_DELAY_MS = 90;
+
+// engine: the view index of cd_set_face_view. mirror: whether a picture of this side usually
+// has to be mirrored so the face looks to the right.
+export const FACE_VIEWS = [
+    { id: 'front', label: 'Front', engine: 0, mirror: false, tip: 'Look into the camera. Fit your face in the oval, eyes on the line.' },
+    { id: 'right', label: 'Right side', engine: 1, mirror: false, tip: 'Turn your head to the left so the camera sees your right cheek and ear.' },
+    { id: 'left', label: 'Left side', engine: 2, mirror: true, tip: 'Turn your head to the right so the camera sees your left cheek and ear.' },
+];
 
 const $ = (id) => document.getElementById(id);
 
@@ -9,34 +23,63 @@ function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
+function newCanvas() {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = OUTPUT_SIZE;
+    return canvas;
+}
+
+// Face capture with several views. Every view is aligned on the same guide lines (eyes and
+// mouth), so the engine can measure the front picture and the side outlines on one scale.
+// While the dialog is open, every change is sent to onPreview so the 3D head updates live.
 export class FaceCapture {
-    constructor({ onApply }) {
+    constructor({ onPreview, onApply, onCancel, onViewChange }) {
+        this.onPreview = onPreview;
         this.onApply = onApply;
+        this.onCancel = onCancel;
+        this.onViewChange = onViewChange;
         this.modal = $('face-modal');
         this.video = $('face-video');
         this.cameraStep = $('face-step-camera');
         this.adjustStep = $('face-step-adjust');
+        this.controls = $('face-controls');
         this.errorBox = $('camera-error');
         this.preview = $('face-adjust-canvas');
         this.previewContext = this.preview.getContext('2d');
-        this.output = document.createElement('canvas');
-        this.output.width = this.output.height = OUTPUT_SIZE;
-        this.outputContext = this.output.getContext('2d', { willReadFrequently: true });
-        this.source = null;
+        this.work = newCanvas();
+        this.workContext = this.work.getContext('2d', { willReadFrequently: true });
         this.stream = null;
+        this.cameraRequest = 0;
         this.facingMode = 'user';
-        this.state = this.defaultState();
         this.pointers = new Map();
         this.pinchStart = null;
+        this.previewTimer = 0;
+        this.views = {};
+        for (const view of FACE_VIEWS) {
+            const canvas = newCanvas();
+            this.views[view.id] = {
+                ...view,
+                source: null,
+                state: this.defaultState(view),
+                canvas,
+                context: canvas.getContext('2d', { willReadFrequently: true }),
+                rgba: null,
+                thumb: null,
+            };
+        }
+        this.current = 'front';
+        this.lastSource = null;
+        this.buildViewTabs();
         this.bind();
     }
 
-    defaultState() {
+    defaultState(view) {
         return {
             offsetX: 0,
             offsetY: 0,
             zoom: 1,
             rotate: 0,
+            mirror: view.mirror,
             brightness: 0,
             contrast: 0,
             saturation: 0,
@@ -46,13 +89,45 @@ export class FaceCapture {
         };
     }
 
+    get view() {
+        return this.views[this.current];
+    }
+
+    get isSide() {
+        return this.current !== 'front';
+    }
+
+    buildViewTabs() {
+        const container = $('face-views');
+        for (const view of FACE_VIEWS) {
+            const thumb = document.createElement('canvas');
+            thumb.width = thumb.height = 64;
+            const button = document.createElement('button');
+            button.className = 'view-tab';
+            button.setAttribute('role', 'tab');
+            button.dataset.view = view.id;
+            const label = document.createElement('span');
+            label.className = 'view-tab-label';
+            label.textContent = view.label;
+            const status = document.createElement('span');
+            status.className = 'view-tab-status';
+            button.append(thumb, label, status);
+            button.addEventListener('click', () => this.selectView(view.id));
+            container.append(button);
+            this.views[view.id].thumb = thumb;
+            this.views[view.id].tab = button;
+            this.views[view.id].status = status;
+        }
+    }
+
     bind() {
-        $('face-close').addEventListener('click', () => this.close());
+        $('face-close').addEventListener('click', () => this.cancel());
+        $('face-cancel').addEventListener('click', () => this.cancel());
         this.modal.addEventListener('click', (event) => {
-            if (event.target === this.modal) this.close();
+            if (event.target === this.modal) this.cancel();
         });
         document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape' && !this.modal.hidden) this.close();
+            if (event.key === 'Escape' && !this.modal.hidden) this.cancel();
         });
         $('face-shoot').addEventListener('click', () => this.captureFromVideo());
         $('face-flip').addEventListener('click', () => {
@@ -60,8 +135,16 @@ export class FaceCapture {
             this.startCamera();
         });
         $('face-file').addEventListener('change', (event) => this.loadFile(event.target.files[0]));
+        $('face-reuse').addEventListener('click', () => {
+            if (this.lastSource) this.useSource(this.lastSource);
+        });
         $('face-retake').addEventListener('click', () => this.showCameraStep());
+        $('face-remove').addEventListener('click', () => this.removeView());
         $('face-apply').addEventListener('click', () => this.apply());
+        $('adj-mirror').addEventListener('click', () => {
+            this.view.state.mirror = !this.view.state.mirror;
+            this.render();
+        });
 
         const sliders = {
             'adj-zoom': 'zoom',
@@ -75,10 +158,11 @@ export class FaceCapture {
         };
         for (const [id, key] of Object.entries(sliders)) {
             $(id).addEventListener('input', (event) => {
-                this.state[key] = parseFloat(event.target.value);
+                this.view.state[key] = parseFloat(event.target.value);
                 this.render();
             });
         }
+        $('adj-match-skin').addEventListener('change', () => this.schedulePreview());
 
         this.preview.addEventListener('pointerdown', (event) => this.onPointerDown(event));
         this.preview.addEventListener('pointermove', (event) => this.onPointerMove(event));
@@ -87,47 +171,107 @@ export class FaceCapture {
         this.preview.addEventListener('pointercancel', end);
         this.preview.addEventListener('wheel', (event) => {
             event.preventDefault();
-            this.setZoom(this.state.zoom * Math.exp(-event.deltaY * 0.0015));
+            this.setZoom(this.view.state.zoom * Math.exp(-event.deltaY * 0.0015));
         }, { passive: false });
     }
 
-    open() {
-        this.modal.hidden = false;
-        this.showCameraStep();
+    // Pictures saved from an earlier session (aligned outputs, no source): { front: {rgba,
+    // width, height}, right: ..., left: ... }.
+    setSavedViews(saved) {
+        for (const view of FACE_VIEWS) {
+            const entry = this.views[view.id];
+            const picture = saved[view.id];
+            entry.source = null;
+            entry.state = this.defaultState(view);
+            entry.rgba = null;
+            entry.context.clearRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
+            if (picture) {
+                const image = new ImageData(new Uint8ClampedArray(picture.rgba), picture.width, picture.height);
+                entry.context.putImageData(image, 0, 0);
+                entry.rgba = new Uint8Array(picture.rgba);
+            }
+            this.updateTab(entry);
+        }
     }
 
-    close() {
+    open(viewId = 'front') {
+        this.modal.hidden = false;
+        this.selectView(viewId);
+    }
+
+    hide() {
+        clearTimeout(this.previewTimer);
         this.stopCamera();
         this.modal.hidden = true;
+    }
+
+    cancel() {
+        this.hide();
+        this.onCancel();
+    }
+
+    selectView(id) {
+        this.current = id;
+        for (const view of Object.values(this.views)) {
+            view.tab.setAttribute('aria-selected', String(view.id === id));
+        }
+        this.controls.classList.toggle('side', this.isSide);
+        $('camera-tip').textContent = this.view.tip;
+        $('face-remove').hidden = !this.view.rgba;
+        if (this.view.rgba) this.showAdjustStep();
+        else this.showCameraStep();
+        this.onViewChange(id);
     }
 
     showCameraStep() {
         this.cameraStep.hidden = false;
         this.adjustStep.hidden = true;
+        this.controls.hidden = true;
         $('face-file').value = '';
+        const reuse = $('face-reuse');
+        reuse.hidden = !this.lastSource;
         this.startCamera();
+    }
+
+    showAdjustStep() {
+        this.stopCamera();
+        this.cameraStep.hidden = true;
+        this.adjustStep.hidden = false;
+        // Saved pictures from an earlier visit have no source left to move or recolour.
+        this.controls.hidden = !this.view.source;
+        $('face-remove').hidden = false;
+        this.syncSliders();
+        this.render();
     }
 
     async startCamera() {
         this.stopCamera();
         this.errorBox.hidden = true;
+        // Only the latest request may keep its stream (views can be switched while one starts).
+        const request = ++this.cameraRequest;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            this.showCameraError('Camera access is not available in this browser. You can upload a photo instead.');
+            this.showCameraError('Camera access is not available in this browser. You can upload a picture instead.');
             return;
         }
         try {
-            this.stream = await navigator.mediaDevices.getUserMedia({
+            const stream = await navigator.mediaDevices.getUserMedia({
                 video: { facingMode: this.facingMode, width: { ideal: 1280 }, height: { ideal: 1280 } },
                 audio: false,
             });
-            this.video.srcObject = this.stream;
+            if (request !== this.cameraRequest || this.modal.hidden || this.cameraStep.hidden) {
+                for (const track of stream.getTracks()) track.stop();
+                return;
+            }
+            this.stream = stream;
+            this.video.srcObject = stream;
             this.video.classList.toggle('environment', this.facingMode === 'environment');
             await this.video.play().catch(() => {});
         } catch (error) {
+            if (request !== this.cameraRequest) return;
             const denied = error && (error.name === 'NotAllowedError' || error.name === 'SecurityError');
             this.showCameraError(denied
-                ? 'Camera permission was denied. Allow camera access in your browser settings, or upload a photo instead.'
-                : 'No camera could be started. You can upload a photo instead.');
+                ? 'Camera permission was denied. Allow camera access in your browser settings, or upload a picture instead.'
+                : 'No camera could be started. You can upload a picture instead.');
         }
     }
 
@@ -137,6 +281,7 @@ export class FaceCapture {
     }
 
     stopCamera() {
+        ++this.cameraRequest;
         if (this.stream) {
             for (const track of this.stream.getTracks()) track.stop();
             this.stream = null;
@@ -148,15 +293,14 @@ export class FaceCapture {
         const width = this.video.videoWidth;
         const height = this.video.videoHeight;
         if (!width || !height) {
-            this.showCameraError('The camera is not ready yet. Try again in a moment, or upload a photo.');
+            this.showCameraError('The camera is not ready yet. Try again in a moment, or upload a picture.');
             return;
         }
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
-        const context = canvas.getContext('2d');
-        context.drawImage(this.video, 0, 0, width, height);
-        this.useSource(canvas, width, height);
+        canvas.getContext('2d').drawImage(this.video, 0, 0, width, height);
+        this.useSource({ image: canvas, width, height });
     }
 
     loadFile(file) {
@@ -165,7 +309,7 @@ export class FaceCapture {
         const image = new Image();
         image.onload = () => {
             URL.revokeObjectURL(url);
-            this.useSource(image, image.naturalWidth, image.naturalHeight);
+            this.useSource({ image, width: image.naturalWidth, height: image.naturalHeight });
         };
         image.onerror = () => {
             URL.revokeObjectURL(url);
@@ -174,32 +318,48 @@ export class FaceCapture {
         image.src = url;
     }
 
-    useSource(source, width, height) {
-        this.stopCamera();
-        this.source = { image: source, width, height };
-        this.state = this.defaultState();
-        const guideHeight = Math.min(width, height) * GUIDE_FRACTION;
-        this.baseScale = (OUTPUT_SIZE * FACE_RADIUS_Y * 2) / guideHeight;
-        this.syncSliders();
-        this.cameraStep.hidden = true;
-        this.adjustStep.hidden = false;
-        this.render();
+    // source: { image, width, height }. A picture shared by several views (a reference sheet)
+    // starts zoomed out so the matching head can be found on it.
+    useSource(source) {
+        const view = this.view;
+        view.source = source;
+        view.state = this.defaultState(view);
+        const shared = this.lastSource === source;
+        this.lastSource = source;
+        const guideHeight = Math.min(source.width, source.height) * GUIDE_FRACTION;
+        view.baseScale = (OUTPUT_SIZE * FACE_RADIUS_Y * 2) / guideHeight;
+        if (shared) view.state.zoom = clamp(GUIDE_FRACTION * 0.9, 0.3, 6);
+        this.showAdjustStep();
+    }
+
+    removeView() {
+        const view = this.view;
+        view.source = null;
+        view.rgba = null;
+        view.state = this.defaultState(view);
+        view.context.clearRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
+        this.updateTab(view);
+        this.schedulePreview();
+        this.showCameraStep();
     }
 
     syncSliders() {
-        $('adj-zoom').value = this.state.zoom;
-        $('adj-rotate').value = this.state.rotate;
-        $('adj-brightness').value = this.state.brightness;
-        $('adj-contrast').value = this.state.contrast;
-        $('adj-saturation').value = this.state.saturation;
-        $('adj-warmth').value = this.state.warmth;
-        $('adj-feather').value = this.state.feather;
-        $('adj-width').value = this.state.width;
+        const state = this.view.state;
+        $('adj-zoom').value = state.zoom;
+        $('adj-rotate').value = state.rotate;
+        $('adj-brightness').value = state.brightness;
+        $('adj-contrast').value = state.contrast;
+        $('adj-saturation').value = state.saturation;
+        $('adj-warmth').value = state.warmth;
+        $('adj-feather').value = state.feather;
+        $('adj-width').value = state.width;
+        $('adj-mirror').setAttribute('aria-pressed', String(state.mirror));
     }
 
     setZoom(zoom) {
-        this.state.zoom = clamp(zoom, 0.3, 4);
-        $('adj-zoom').value = this.state.zoom;
+        if (!this.view.source) return;
+        this.view.state.zoom = clamp(zoom, 0.3, 6);
+        $('adj-zoom').value = this.view.state.zoom;
         this.render();
     }
 
@@ -209,11 +369,12 @@ export class FaceCapture {
     }
 
     onPointerDown(event) {
+        if (!this.view.source) return;
         this.preview.setPointerCapture(event.pointerId);
         this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         if (this.pointers.size === 2) {
             const [a, b] = [...this.pointers.values()];
-            this.pinchStart = { distance: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.state.zoom };
+            this.pinchStart = { distance: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.view.state.zoom };
         }
     }
 
@@ -230,8 +391,8 @@ export class FaceCapture {
         }
         if (this.pointers.size === 1) {
             const scale = this.previewScale();
-            this.state.offsetX += (current.x - previous.x) * scale;
-            this.state.offsetY += (current.y - previous.y) * scale;
+            this.view.state.offsetX += (current.x - previous.x) * scale;
+            this.view.state.offsetY += (current.y - previous.y) * scale;
             this.render();
         }
     }
@@ -241,19 +402,22 @@ export class FaceCapture {
         if (this.pointers.size < 2) this.pinchStart = null;
     }
 
-    renderFace() {
-        const context = this.outputContext;
+    // Draws the view's source with its adjustments into the view's 256x256 canvas. The front
+    // view is masked to the face oval; side views keep their background, which the engine
+    // traces the head outline against.
+    renderView(view) {
+        if (!view.source) return;
+        const context = this.workContext;
         const size = OUTPUT_SIZE;
-        const state = this.state;
+        const state = view.state;
         context.setTransform(1, 0, 0, 1, 0, 0);
         context.clearRect(0, 0, size, size);
-        if (!this.source) return null;
-
-        const scale = this.baseScale * state.zoom;
-        context.translate(size / 2 + state.offsetX, size * FACE_CENTER_Y + state.offsetY);
+        const scale = view.baseScale * state.zoom;
+        const centerY = view.id === 'front' ? FACE_CENTER_Y : 0.5;
+        context.translate(size / 2 + state.offsetX, size * centerY + state.offsetY);
         context.rotate((state.rotate * Math.PI) / 180);
-        context.scale(scale, scale);
-        context.drawImage(this.source.image, -this.source.width / 2, -this.source.height / 2);
+        context.scale(state.mirror ? -scale : scale, scale);
+        context.drawImage(view.source.image, -view.source.width / 2, -view.source.height / 2);
         context.setTransform(1, 0, 0, 1, 0, 0);
 
         const image = context.getImageData(0, 0, size, size);
@@ -262,9 +426,7 @@ export class FaceCapture {
         const brightness = state.brightness * 255;
         const saturation = 1 + state.saturation;
         const warmth = state.warmth * 60;
-        const radiusX = state.width;
-        const radiusY = FACE_RADIUS_Y;
-        const feather = state.feather;
+        const masked = view.id === 'front';
 
         for (let y = 0; y < size; y++) {
             for (let x = 0; x < size; x++) {
@@ -276,64 +438,89 @@ export class FaceCapture {
                 g = (g - 128) * contrast + 128 + brightness + warmth * 0.25;
                 b = (b - 128) * contrast + 128 + brightness - warmth;
                 const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                r = luma + (r - luma) * saturation;
-                g = luma + (g - luma) * saturation;
-                b = luma + (b - luma) * saturation;
-
-                const u = ((x + 0.5) / size - 0.5) / radiusX;
-                const v = ((y + 0.5) / size - FACE_CENTER_Y) / radiusY;
-                const distance = Math.sqrt(u * u + v * v);
-                const edge = clamp((1 - distance) / feather, 0, 1);
-                const mask = edge * edge * (3 - 2 * edge);
-
-                data[i] = clamp(r, 0, 255);
-                data[i + 1] = clamp(g, 0, 255);
-                data[i + 2] = clamp(b, 0, 255);
-                data[i + 3] = Math.round((data[i + 3] / 255) * mask * 255);
+                data[i] = clamp(luma + (r - luma) * saturation, 0, 255);
+                data[i + 1] = clamp(luma + (g - luma) * saturation, 0, 255);
+                data[i + 2] = clamp(luma + (b - luma) * saturation, 0, 255);
+                if (masked) {
+                    const u = ((x + 0.5) / size - 0.5) / state.width;
+                    const v = ((y + 0.5) / size - FACE_CENTER_Y) / FACE_RADIUS_Y;
+                    const edge = clamp((1 - Math.sqrt(u * u + v * v)) / state.feather, 0, 1);
+                    data[i + 3] = Math.round(data[i + 3] * edge * edge * (3 - 2 * edge));
+                }
             }
         }
-        context.putImageData(image, 0, 0);
-        return image;
+        view.context.putImageData(image, 0, 0);
+        view.rgba = new Uint8Array(data.buffer.slice(0));
     }
 
     render() {
-        const image = this.renderFace();
+        const view = this.view;
+        this.renderView(view);
+        this.updateTab(view);
+        this.drawPreview(view);
+        this.schedulePreview();
+    }
+
+    drawPreview(view) {
         const context = this.previewContext;
         const size = OUTPUT_SIZE;
         context.clearRect(0, 0, size, size);
-        if (!image) return;
-
-        const skin = this.averageSkin(image);
-        context.fillStyle = `rgb(${skin.r}, ${skin.g}, ${skin.b})`;
-        context.fillRect(0, 0, size, size);
-        context.drawImage(this.output, 0, 0);
+        if (!view.rgba) return;
+        if (view.id === 'front') {
+            const skin = this.averageSkin(view.rgba);
+            context.fillStyle = `rgb(${skin.r}, ${skin.g}, ${skin.b})`;
+            context.fillRect(0, 0, size, size);
+        }
+        context.drawImage(view.canvas, 0, 0);
 
         context.save();
         context.strokeStyle = 'rgba(255, 255, 255, 0.85)';
         context.setLineDash([5, 4]);
         context.lineWidth = 1.2;
         context.beginPath();
-        context.ellipse(size / 2, size * FACE_CENTER_Y, size * this.state.width, size * FACE_RADIUS_Y, 0, 0, Math.PI * 2);
+        if (view.id === 'front') {
+            context.ellipse(size / 2, size * FACE_CENTER_Y, size * view.state.width, size * FACE_RADIUS_Y, 0, 0, Math.PI * 2);
+        } else {
+            context.ellipse(size * 0.45, size * 0.48, size * 0.27, size * 0.42, 0, 0, Math.PI * 2);
+            context.moveTo(size * PROFILE_NOSE_X, size * 0.3);
+            context.lineTo(size * PROFILE_NOSE_X, size * 0.82);
+        }
         context.stroke();
         context.setLineDash([]);
         context.strokeStyle = 'rgba(79, 140, 255, 0.9)';
+        context.fillStyle = 'rgba(79, 140, 255, 0.95)';
+        context.font = '600 10px system-ui, sans-serif';
         const guide = (v, label) => {
             context.beginPath();
-            context.moveTo(size * 0.2, size * v);
-            context.lineTo(size * 0.8, size * v);
+            context.moveTo(size * 0.12, size * v);
+            context.lineTo(size * 0.86, size * v);
             context.stroke();
-            context.fillStyle = 'rgba(79, 140, 255, 0.95)';
-            context.font = '600 10px system-ui, sans-serif';
-            context.fillText(label, size * 0.81, size * v + 3);
+            context.fillText(label, size * 0.87, size * v + 3);
         };
-        guide(0.45, 'eyes');
-        guide(0.7, 'mouth');
+        guide(EYE_LINE, 'eyes');
+        guide(MOUTH_LINE, 'mouth');
+        if (view.id !== 'front') {
+            context.fillText('nose →', size * PROFILE_NOSE_X - 40, size * 0.28);
+        }
         context.restore();
     }
 
-    averageSkin(image) {
+    updateTab(view) {
+        const thumb = view.thumb.getContext('2d');
+        thumb.clearRect(0, 0, 64, 64);
+        if (view.rgba) thumb.drawImage(view.canvas, 0, 0, 64, 64);
+        view.tab.classList.toggle('done', Boolean(view.rgba));
+        view.status.textContent = view.rgba ? 'Added' : view.id === 'front' ? 'Needed for the face' : 'Optional';
+        $('face-apply').disabled = !Object.values(this.views).some((entry) => entry.rgba);
+    }
+
+    // The engine scan result (cd_get_face_shape) for the readout below the 3D head.
+    showScanResult(text) {
+        $('face-scan-info').textContent = text;
+    }
+
+    averageSkin(rgba) {
         const size = OUTPUT_SIZE;
-        const data = image.data;
         let r = 0;
         let g = 0;
         let b = 0;
@@ -347,10 +534,10 @@ export class FaceCapture {
                     const x = Math.round(cu * size) + dx;
                     const y = Math.round(cv * size) + dy;
                     const i = (y * size + x) * 4;
-                    if (data[i + 3] < 200) continue;
-                    r += data[i];
-                    g += data[i + 1];
-                    b += data[i + 2];
+                    if (rgba[i + 3] < 200) continue;
+                    r += rgba[i];
+                    g += rgba[i + 1];
+                    b += rgba[i + 2];
                     count++;
                 }
             }
@@ -359,20 +546,35 @@ export class FaceCapture {
         return { r: Math.round(r / count), g: Math.round(g / count), b: Math.round(b / count) };
     }
 
+    // { front, right, left }: each { rgba, width, height } or null, plus skinHex for the body
+    // when the front picture's skin colour is to be used.
+    collect() {
+        const result = {};
+        for (const view of FACE_VIEWS) {
+            const entry = this.views[view.id];
+            result[view.id] = entry.rgba ? { rgba: entry.rgba, width: OUTPUT_SIZE, height: OUTPUT_SIZE, canvas: entry.canvas } : null;
+        }
+        const front = this.views.front;
+        result.skinHex = null;
+        if (front.rgba && front.source && $('adj-match-skin').checked) {
+            const skin = this.averageSkin(front.rgba);
+            result.skinHex = '#' + [skin.r, skin.g, skin.b].map((c) => c.toString(16).padStart(2, '0')).join('');
+        }
+        return result;
+    }
+
+    schedulePreview() {
+        clearTimeout(this.previewTimer);
+        this.previewTimer = setTimeout(() => this.onPreview(this.collect()), PREVIEW_DELAY_MS);
+    }
+
     apply() {
-        const image = this.renderFace();
-        if (!image) return;
-        const skin = this.averageSkin(image);
-        const hex = '#' + [skin.r, skin.g, skin.b].map((c) => c.toString(16).padStart(2, '0')).join('');
-        const dataUrl = this.output.toDataURL('image/png');
-        this.onApply({
-            rgba: new Uint8Array(image.data.buffer.slice(0)),
-            width: OUTPUT_SIZE,
-            height: OUTPUT_SIZE,
-            dataUrl,
-            skinHex: $('adj-match-skin').checked ? hex : null,
-        });
-        this.close();
+        const views = this.collect();
+        for (const view of FACE_VIEWS) {
+            if (views[view.id]) views[view.id].dataUrl = this.views[view.id].canvas.toDataURL('image/png');
+        }
+        this.hide();
+        this.onApply(views);
     }
 }
 
@@ -380,8 +582,7 @@ export async function decodeFaceDataUrl(dataUrl) {
     const image = new Image();
     image.src = dataUrl;
     await image.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = OUTPUT_SIZE;
+    const canvas = newCanvas();
     const context = canvas.getContext('2d', { willReadFrequently: true });
     context.drawImage(image, 0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
     const data = context.getImageData(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);

@@ -81,9 +81,15 @@ class PhotoScanner final
     // Median skin tone of the cheeks and the nose bridge (the forehead is often under hair).
     Bool SampleSkin()
     {
-        constexpr Float patches[][2] = {
+        static const std::vector<std::array<Float, 2>> FRONT_PATCHES = {
             {0.3f, 0.6f}, {0.7f, 0.6f}, {0.5f, 0.52f}, {0.38f, 0.63f}, {0.62f, 0.63f}
         };
+        return SampleSkin(FRONT_PATCHES);
+    }
+
+    // Median skin tone of 13x13 pixel patches centred on the given (u, v) points.
+    Bool SampleSkin(const std::vector<std::array<Float, 2>> &patches)
+    {
         std::vector<Float> lumas;
         std::vector<Float> blues;
         std::vector<Float> reds;
@@ -434,9 +440,7 @@ FaceShape ScanFacePhoto(const FacePhoto &photo)
         shape.chinWidth = defaults.chinWidth * std::clamp(jaw_ratio, 0.85f, 1.15f);
     }
 
-    // Depth cannot be seen in a front photo; long noses and long chins tend to stick out more.
-    shape.noseDepth = std::clamp((shape.noseV - shape.eyeV) / 0.12f, 0.8f, 1.3f);
-    shape.chinDepth = std::clamp((shape.chinV - shape.mouthV) / 0.22f, 0.8f, 1.25f);
+    // Depths cannot be seen in a front photo; they come from the side views (ApplySideViews).
     return shape;
 }
 
@@ -518,5 +522,359 @@ void ClipPhotoToFace(FacePhoto &photo, const FaceShape &shape)
             UInt8 &alpha = photo.rgba[(static_cast<size_t>(y) * photo.width + x) * 4 + 3];
             alpha = static_cast<UInt8>(std::lround(alpha * t * t * (3.0f - 2.0f * t)));
         }
+    }
+}
+
+namespace
+{
+constexpr Float PROFILE_UNIT_V = PROFILE_MOUTH_V - PROFILE_EYE_V;
+// Pixels in front of the face (the right edge of a side view) show the background.
+constexpr Float BACKGROUND_STRIP_U = 0.93f;
+// A background whose colour varies less than this (per channel standard deviation) is plain
+// enough to trace the whole head outline against it.
+constexpr Float PLAIN_BACKGROUND_DEVIATION = 18.0f;
+constexpr Int32 OUTLINE_RUN = 3;
+
+Float ProfileRowT(const Int32 row)
+{
+    return PROFILE_T0 + static_cast<Float>(row) * PROFILE_DT;
+}
+
+Int32 ProfileRow(const Float t)
+{
+    return std::clamp(static_cast<Int32>(std::lround((t - PROFILE_T0) / PROFILE_DT)), 0,
+                      PROFILE_ROWS - 1);
+}
+
+// Tells the head (face, hair, ears) apart from the background of a side view.
+class ProfileSegmenter final
+{
+  public:
+    explicit ProfileSegmenter(const FacePhoto &photo) : photo(photo), scanner(photo)
+    {
+        Float sum[3] = {};
+        Float sum_sq[3] = {};
+        Int32 count = 0;
+        for (Int32 y = 0; y < photo.height; ++y)
+        {
+            for (Int32 x = scanner.ToX(BACKGROUND_STRIP_U); x < photo.width; ++x)
+            {
+                const UInt8 *pixel = Pixel(x, y);
+                if (pixel[3] < 128)
+                {
+                    continue;
+                }
+                for (Int32 c = 0; c < 3; ++c)
+                {
+                    sum[c] += pixel[c];
+                    sum_sq[c] += static_cast<Float>(pixel[c]) * pixel[c];
+                }
+                ++count;
+            }
+        }
+        if (count > photo.height)
+        {
+            Float deviation = 0.0f;
+            for (Int32 c = 0; c < 3; ++c)
+            {
+                background[c] = sum[c] / count;
+                deviation += std::sqrt(std::max(0.0f, sum_sq[c] / count - background[c] * background[c]));
+            }
+            deviation /= 3.0f;
+            plain = deviation < PLAIN_BACKGROUND_DEVIATION;
+            threshold = std::max(40.0f, deviation * 4.0f);
+        }
+        // Cheek patches between the ear and the nose, for photos on a busy background.
+        hasSkin = scanner.SampleSkin({{0.55f, 0.58f}, {0.6f, 0.62f}, {0.5f, 0.62f}, {0.58f, 0.52f}});
+    }
+
+    Bool IsHead(const Int32 x, const Int32 y) const
+    {
+        const UInt8 *pixel = Pixel(x, y);
+        if (pixel[3] < 128)
+        {
+            return false;
+        }
+        if (plain)
+        {
+            Float distance = 0.0f;
+            for (Int32 c = 0; c < 3; ++c)
+            {
+                const Float d = pixel[c] - background[c];
+                distance += d * d;
+            }
+            return std::sqrt(distance) > threshold;
+        }
+        return hasSkin && (scanner.IsSkin(x, y) || scanner.LipScore(x, y) > 0.6f);
+    }
+
+    // Outermost head pixel of row y, walking in from the right (front) or the left (back) to
+    // the first run of head pixels. Returns -1 when the row has none.
+    Int32 Edge(const Int32 y, const Bool from_front) const
+    {
+        const Int32 direction = from_front ? -1 : 1;
+        Int32 run = 0;
+        for (Int32 x = from_front ? photo.width - 1 : 0; x >= 0 && x < photo.width; x += direction)
+        {
+            run = IsHead(x, y) ? run + 1 : 0;
+            if (run == OUTLINE_RUN)
+            {
+                return x - direction * (OUTLINE_RUN - 1);
+            }
+        }
+        return -1;
+    }
+
+    Bool CanUse() const
+    {
+        return plain || hasSkin;
+    }
+
+    Bool IsPlain() const
+    {
+        return plain;
+    }
+
+  private:
+    const UInt8 *Pixel(const Int32 x, const Int32 y) const
+    {
+        return &photo.rgba[(static_cast<size_t>(y) * photo.width + x) * 4];
+    }
+
+    const FacePhoto &photo;
+    PhotoScanner scanner;
+    Float background[3] = {};
+    Float threshold = 40.0f;
+    Bool plain = false;
+    Bool hasSkin = false;
+};
+
+// Median over five rows, so a stray row (an eyelash, a hair) does not make a feature.
+void SmoothProfile(Float values[PROFILE_ROWS], const Bool valid[PROFILE_ROWS])
+{
+    Float smoothed[PROFILE_ROWS];
+    for (Int32 i = 0; i < PROFILE_ROWS; ++i)
+    {
+        smoothed[i] = values[i];
+        if (!valid[i])
+        {
+            continue;
+        }
+        Float window[5];
+        Int32 count = 0;
+        for (Int32 j = std::max(0, i - 2); j <= std::min(PROFILE_ROWS - 1, i + 2); ++j)
+        {
+            if (valid[j])
+            {
+                window[count++] = values[j];
+            }
+        }
+        std::nth_element(window, window + count / 2, window + count);
+        smoothed[i] = window[count / 2];
+    }
+    std::copy(smoothed, smoothed + PROFILE_ROWS, values);
+}
+
+// Row with the largest (or smallest) front position in [t0, t1]; -1 if no row there is known.
+Int32 FindExtreme(const FaceProfile &profile, const Float t0, const Float t1, const Bool largest)
+{
+    Int32 best = -1;
+    for (Int32 i = ProfileRow(t0); i <= ProfileRow(t1); ++i)
+    {
+        if (!profile.hasFront[i])
+        {
+            continue;
+        }
+        if (best < 0 || (largest ? profile.front[i] > profile.front[best]
+                                 : profile.front[i] < profile.front[best]))
+        {
+            best = i;
+        }
+    }
+    return best;
+}
+} // namespace
+
+Bool ScanFaceProfile(const FacePhoto &photo, FaceProfile &profile)
+{
+    profile = FaceProfile{};
+    if (photo.width < 32 || photo.height < 32 ||
+        photo.rgba.size() < static_cast<size_t>(photo.width) * photo.height * 4)
+    {
+        return false;
+    }
+    const ProfileSegmenter segmenter(photo);
+    if (!segmenter.CanUse())
+    {
+        return false;
+    }
+    const Float unit_x = PROFILE_UNIT_V * photo.height / photo.width;
+    Int32 front_rows = 0;
+    for (Int32 i = 0; i < PROFILE_ROWS; ++i)
+    {
+        const Float v = PROFILE_EYE_V + ProfileRowT(i) * PROFILE_UNIT_V;
+        const Int32 y = static_cast<Int32>(v * photo.height);
+        if (y < 0 || y >= photo.height)
+        {
+            continue;
+        }
+        const Int32 front = segmenter.Edge(y, true);
+        // A head that reaches the right edge of the photo is cut off; its outline is unknown.
+        if (front > 0 && front < photo.width - 2)
+        {
+            profile.front[i] = ((front + 0.5f) / photo.width - 0.5f) / unit_x;
+            profile.hasFront[i] = true;
+            ++front_rows;
+        }
+        if (segmenter.IsPlain())
+        {
+            const Int32 back = segmenter.Edge(y, false);
+            if (back > 1 && back < front)
+            {
+                profile.back[i] = ((back + 0.5f) / photo.width - 0.5f) / unit_x;
+                profile.hasBack[i] = true;
+            }
+        }
+    }
+    if (front_rows < PROFILE_ROWS / 2)
+    {
+        return false;
+    }
+    SmoothProfile(profile.front, profile.hasFront);
+    SmoothProfile(profile.back, profile.hasBack);
+    return true;
+}
+
+ProfileFeatures ExtractProfileFeatures(const FaceProfile &profile)
+{
+    ProfileFeatures features;
+    const Int32 nose = FindExtreme(profile, 0.15f, 1.0f, true);
+    const Int32 brow = FindExtreme(profile, -0.8f, -0.05f, true);
+    if (nose < 0 || brow < 0)
+    {
+        return features;
+    }
+    const Int32 sellion = FindExtreme(profile, ProfileRowT(brow), ProfileRowT(nose), false);
+    const Int32 subnasale =
+        FindExtreme(profile, ProfileRowT(nose), std::min(ProfileRowT(nose) + 0.5f, 1.2f), false);
+    if (sellion < 0 || subnasale < 0)
+    {
+        return features;
+    }
+    const Int32 lips = FindExtreme(profile, std::max(ProfileRowT(subnasale), 0.8f), 1.25f, true);
+
+    // Chin: the most forward point below the lips, before the outline turns back under the jaw.
+    Int32 chin = -1;
+    for (Int32 i = ProfileRow(1.2f); i <= ProfileRow(1.95f); ++i)
+    {
+        if (!profile.hasFront[i])
+        {
+            continue;
+        }
+        if (chin < 0 || profile.front[i] > profile.front[chin])
+        {
+            chin = i;
+        }
+        else if (profile.front[i] < profile.front[chin] - 0.3f)
+        {
+            break;
+        }
+    }
+    if (lips < 0 || chin < 0)
+    {
+        return features;
+    }
+
+    features.browT = ProfileRowT(brow);
+    features.brow = profile.front[brow];
+    features.sellion = profile.front[sellion];
+    features.noseT = ProfileRowT(nose);
+    features.noseTip = profile.front[nose];
+    features.subnasaleT = ProfileRowT(subnasale);
+    features.subnasale = profile.front[subnasale];
+    features.lipsT = ProfileRowT(lips);
+    features.lips = profile.front[lips];
+    features.chinT = ProfileRowT(chin);
+    features.chin = profile.front[chin];
+    // A nose has to stand out of the face; anything else is not a face outline.
+    features.valid = features.noseTip - features.sellion > 0.05f &&
+                     features.noseTip - features.subnasale > 0.05f;
+
+    // Head length: from the brow to the back of the skull, above the ears.
+    Float back = 0.0f;
+    Int32 back_rows = 0;
+    for (Int32 i = ProfileRow(-1.0f); i <= ProfileRow(0.0f); ++i)
+    {
+        if (profile.hasBack[i])
+        {
+            back = back_rows == 0 ? profile.back[i] : std::min(back, profile.back[i]);
+            ++back_rows;
+        }
+    }
+    features.hasBack = back_rows >= 20;
+    features.length = features.brow - back;
+    return features;
+}
+
+namespace
+{
+// Nose tip forward of the line from the top of the nose to the lips.
+Float NoseProjection(const ProfileFeatures &features)
+{
+    const Float span = std::max(features.lipsT, 0.5f);
+    const Float t = std::clamp(features.noseT / span, 0.0f, 1.0f);
+    return features.noseTip - (features.sellion + (features.lips - features.sellion) * t);
+}
+} // namespace
+
+void ApplySideViews(FaceShape &shape, const std::vector<ProfileFeatures> &views,
+                    const ProfileFeatures &base)
+{
+    shape.noseDepth = 1.0f;
+    shape.browForward = 0.0f;
+    shape.lipForward = 0.0f;
+    shape.chinForward = 0.0f;
+    shape.headLength = 1.0f;
+    shape.sideViews = 0;
+    if (!base.valid)
+    {
+        return;
+    }
+    Float nose = 0.0f;
+    Float brow = 0.0f;
+    Float lips = 0.0f;
+    Float chin = 0.0f;
+    Float length = 0.0f;
+    Int32 lengths = 0;
+    for (const ProfileFeatures &view : views)
+    {
+        if (!view.valid)
+        {
+            continue;
+        }
+        nose += NoseProjection(view);
+        brow += view.brow - view.sellion;
+        lips += view.lips - view.sellion;
+        chin += view.chin - view.sellion;
+        if (view.hasBack && base.hasBack)
+        {
+            length += view.length;
+            ++lengths;
+        }
+        ++shape.sideViews;
+    }
+    if (shape.sideViews == 0)
+    {
+        return;
+    }
+    const Float n = static_cast<Float>(shape.sideViews);
+    shape.noseDepth =
+        std::clamp(nose / n / std::max(NoseProjection(base), 0.05f), 0.6f, 1.6f);
+    shape.browForward = std::clamp(brow / n - (base.brow - base.sellion), -0.12f, 0.12f);
+    shape.lipForward = std::clamp(lips / n - (base.lips - base.sellion), -0.2f, 0.2f);
+    shape.chinForward = std::clamp(chin / n - (base.chin - base.sellion), -0.25f, 0.25f);
+    if (lengths > 0 && base.length > 0.0f)
+    {
+        shape.headLength = std::clamp(length / lengths / base.length, 0.9f, 1.12f);
     }
 }
