@@ -5,6 +5,9 @@ const STORAGE_CONFIG = 'character-designer.config.v2';
 const STORAGE_FACE = 'character-designer.face.v1';
 // Side views of the face scan (CHAR-3): { right, left } aligned pictures as data URLs.
 const STORAGE_FACE_SIDES = 'character-designer.face-sides.v1';
+// Landmark dots placed by hand in the face scan (CHAR-4): { front, right, left }, each
+// [u, v, ...] or null.
+const STORAGE_FACE_DOTS = 'character-designer.face-dots.v1';
 const STORAGE_RETRO = 'character-designer.retro.v1';
 // Height in pixels of the low resolution PS1 style render, scaled up with nearest filtering.
 const RETRO_HEIGHT = 300;
@@ -93,6 +96,7 @@ const MIN_DISTANCE = 0.7;
 
 let config = loadConfig();
 let faceDataUrls = loadFaceDataUrls();
+let faceDots = loadFaceDots();
 // Decoded pictures of the applied face views (what the engine has outside the face dialog).
 let appliedViews = { front: null, right: null, left: null };
 let retro = localStorage.getItem(STORAGE_RETRO) !== 'off';
@@ -123,6 +127,17 @@ function loadFaceDataUrls() {
     return { front: localStorage.getItem(STORAGE_FACE), right: sides.right || null, left: sides.left || null };
 }
 
+function loadFaceDots() {
+    try {
+        const dots = JSON.parse(localStorage.getItem(STORAGE_FACE_DOTS) || '{}') || {};
+        const valid = (values) => (Array.isArray(values) && values.every(Number.isFinite) ? values : null);
+        return { front: valid(dots.front), right: valid(dots.right), left: valid(dots.left) };
+    } catch {
+        localStorage.removeItem(STORAGE_FACE_DOTS);
+        return { front: null, right: null, left: null };
+    }
+}
+
 function saveFaceDataUrls() {
     try {
         if (faceDataUrls.front) localStorage.setItem(STORAGE_FACE, faceDataUrls.front);
@@ -131,6 +146,11 @@ function saveFaceDataUrls() {
             localStorage.setItem(STORAGE_FACE_SIDES, JSON.stringify({ right: faceDataUrls.right, left: faceDataUrls.left }));
         } else {
             localStorage.removeItem(STORAGE_FACE_SIDES);
+        }
+        if (faceDots.front || faceDots.right || faceDots.left) {
+            localStorage.setItem(STORAGE_FACE_DOTS, JSON.stringify(faceDots));
+        } else {
+            localStorage.removeItem(STORAGE_FACE_DOTS);
         }
     } catch {
         // Storage can be full or disabled; the face still works for this session.
@@ -312,6 +332,7 @@ function faceCard() {
             onclick: () => {
                 config.usePhotoFace = false;
                 faceDataUrls = { front: null, right: null, left: null };
+                faceDots = { front: null, right: null, left: null };
                 appliedViews = { front: null, right: null, left: null };
                 saveFaceDataUrls();
                 faceCapture.setSavedViews(appliedViews);
@@ -493,12 +514,14 @@ function exportPng() {
     download(readExport(size), 'character_texture.png', 'image/png');
 }
 
-// Sends the face views ({ front, right, left }, each { rgba, width, height } or null) to the
-// engine, which scans them and rebuilds the head.
+// Sends the face views ({ front, right, left }, each { rgba, width, height, dots } or null;
+// dots are the hand placed landmarks [u, v, ...] or null) to the engine, which scans them and
+// rebuilds the head.
 function sendFaceViews(views) {
     if (!api) return;
     for (const view of FACE_VIEWS) {
         const picture = views[view.id];
+        sendFaceDots(view.engine, picture ? picture.dots : null);
         if (!picture) {
             api.setFaceView(view.engine, 0, 0, 0);
             continue;
@@ -510,6 +533,19 @@ function sendFaceViews(views) {
         Module._free(pointer);
     }
     api.updateFace();
+    faceCapture.setDetected(readFaceShape().dots);
+}
+
+function sendFaceDots(engineView, dots) {
+    if (!dots || !dots.length) {
+        api.setFaceDots(engineView, 0, 0);
+        return;
+    }
+    const values = new Float32Array(dots);
+    const pointer = Module._malloc(values.byteLength);
+    Module.HEAPU8.set(new Uint8Array(values.buffer), pointer);
+    api.setFaceDots(engineView, pointer, values.length / 2);
+    Module._free(pointer);
 }
 
 function readFaceShape() {
@@ -537,7 +573,7 @@ function describeFaceScan(views) {
     if (sides === 0) {
         lines.push('Add a side view to shape the nose, brow, lips, chin and head length.');
     } else if (shape.sideViews === 0) {
-        lines.push('No face outline found in the side view. Mirror it so the face looks right, put the eyes and mouth on the lines and the nose on the dotted line; a plain background works best.');
+        lines.push('No face outline found in the side view. Mirror it so the face looks right, and put the eyes and mouth on the lines (or drag the dots onto the eye, nose, mouth and chin); a plain background works best.');
     } else {
         lines.push(`Side: nose ${percent(shape.noseDepth)}, brow ${millimetres(shape.browForward)}, lips ${millimetres(shape.lipForward)}, chin ${millimetres(shape.chinForward)}, head length ${percent(shape.headLength)}.`);
         if (shape.sideViews < sides) lines.push('The face outline was found in only one of the side views.');
@@ -598,8 +634,10 @@ const faceCapture = new FaceCapture({
     },
     onApply: (views) => {
         for (const view of FACE_VIEWS) {
-            faceDataUrls[view.id] = views[view.id] ? views[view.id].dataUrl : null;
-            appliedViews[view.id] = views[view.id] ? { rgba: views[view.id].rgba, width: views[view.id].width, height: views[view.id].height } : null;
+            const picture = views[view.id];
+            faceDataUrls[view.id] = picture ? picture.dataUrl : null;
+            faceDots[view.id] = picture ? picture.dots : null;
+            appliedViews[view.id] = picture ? { rgba: picture.rgba, width: picture.width, height: picture.height, dots: picture.dots } : null;
         }
         saveFaceDataUrls();
         config.usePhotoFace = hasFaceViews();
@@ -723,6 +761,7 @@ async function onEngineReady(applySize) {
     api = {
         setConfig: Module.cwrap('cd_set_config', 'number', ['string']),
         setFaceView: Module.cwrap('cd_set_face_view', null, ['number', 'number', 'number', 'number']),
+        setFaceDots: Module.cwrap('cd_set_face_dots', null, ['number', 'number', 'number']),
         updateFace: Module.cwrap('cd_update_face', null, []),
         getFaceShape: Module.cwrap('cd_get_face_shape', 'number', []),
         clearFacePhoto: Module.cwrap('cd_clear_face_photo', null, []),
@@ -742,7 +781,7 @@ async function onEngineReady(applySize) {
         try {
             for (const view of FACE_VIEWS) {
                 const url = faceDataUrls[view.id];
-                appliedViews[view.id] = url ? await decodeFaceDataUrl(url) : null;
+                appliedViews[view.id] = url ? { ...(await decodeFaceDataUrl(url)), dots: faceDots[view.id] } : null;
             }
             faceCapture.setSavedViews(appliedViews);
             sendFaceViews(appliedViews);

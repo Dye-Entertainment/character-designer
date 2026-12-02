@@ -9,7 +9,7 @@ A browser-based character creator built on the **evogine** engine and compiled t
 - **Base character:** an artist-made, textured low poly adult man (in `assets/base_character/`), rigged and posed into a T-pose by the designer. Everything below changes this model: its shape, and its texture, which is repainted with your colors while keeping its shading, folds and skin detail.
 - **Body:** height, build and head size, plus skin tone.
 - **Face:** eye color, painted mustache, goatee or beard, **or a scan of your own face**.
-- **Hair:** bald, buzz, short (the model's own hair, recolored), or spiky, bob, long, ponytail, mohawk or afro.
+- **Hair:** bald, buzz, short (the model's own hair, recolored), or spiky, bob, long, ponytail, mohawk or afro. The styles are fitted to the model's own head: the hair follows the shape of the skull, always covers the model's painted hair, and long hair hangs down over the neck, shoulders and back.
 - **Tops:** polo shirt, long sleeve, tank top, hoodie, jacket or none, each with a main and a second color (buttons, hoodie pocket and strings, the shirt under the jacket).
 - **Bottoms:** pants, shorts, skirt or underwear.
 - **Shoes:** shoes, sneakers, boots or barefoot.
@@ -19,6 +19,7 @@ A browser-based character creator built on the **evogine** engine and compiled t
   - **Front:** the picture is scanned for the eyes, brows, nose, mouth and chin and the forehead, cheek and jaw widths. Only the face itself (no background, hair or neck) is put on the model's face, with the picture's eyes, mouth and chin on the model's eyes, mouth and chin, at twice the resolution of the rest of the texture. Its colors are matched to the skin, and the model's own face is blurred away underneath so it never shows through. The scanned widths make the face wider or narrower.
   - **Sides:** the face outline is traced (against the background, or by skin color on a busy background) and compared with the base model's own profile. The head mesh is changed to match: how far the nose, brow, lips and chin stick out, and, on a plain background, the length of the head from front to back. With both sides, the two are averaged. Below the 3D head the dialog shows what was measured, or why a side view could not be read.
   - Each view is lined up on the same eye and mouth guide lines (side views look to the right; **Mirror picture** flips a picture that looks left). You can move, zoom and rotate each picture, and change the front picture's brightness, contrast, saturation, warmth, edge blend and face width, and optionally match the body's skin color to it. **Cancel** puts the previous face back.
+  - **Dots:** the picture shows where the scan found the landmarks as dots: on the front the eyes, the bottom of the nose, the mouth, the chin and the ears; on a side view the eye, the tip of the nose, the mouth and the chin. Drag a dot onto the right place and all dots of that view are used instead of what the scan found, so the picture no longer has to follow the guide lines: the front picture is placed on the face by its dots (also when it is tilted or off center), the ears set the face width, and a side view is measured at the scale of its eye and mouth dots. Dots stay on the face when the picture is moved or zoomed afterwards, are kept with the scan, and **Reset dots** goes back to the scan. The middle of the face (brows to chin) is always kept on the head, so the eyes and mouth never fade away where the face outline was not found.
 - **PS1 look:** the texture is in 15-bit color with ordered dithering and uses nearest filtering. The **PS1** button in the preview turns on a low resolution render with vertex snapping and dithering (on by default).
 - **Randomize**, camera presets, and orbit/pinch-zoom. Your design, face scan pictures and PS1 setting are kept in `localStorage`.
 
@@ -26,7 +27,7 @@ A browser-based character creator built on the **evogine** engine and compiled t
 
 `character.glb` (glTF 2.0, passes the Khronos glTF validator with no errors or warnings):
 
-- One skinned mesh, flat shaded, about 950 (the base model) to 1,800 triangles, in T-pose.
+- One skinned mesh, flat shaded, about 950 (the base model) to 2,100 triangles, in T-pose.
 - Y-up, meters, facing +Z, about 1.73 m tall at 100% height.
 - A 21-joint humanoid skeleton: `Hips, Spine, Chest, Neck, Head`, and for each side `Shoulder, UpperArm, LowerArm, Hand, UpperLeg, LowerLeg, Foot, Toes`. Unity's Humanoid auto-mapper recognizes these names.
 - Up to 4 joint weights per vertex, with blended weights at the shoulders, elbows, wrists, hips, knees and ankles.
@@ -40,12 +41,13 @@ A browser-based character creator built on the **evogine** engine and compiled t
 | Rendering (SDL + OpenGL/WebGL2 backend, renderer, materials, asset manager) | evogine |
 | Base character: loading, its face profile, body and head shape deformation, skin weights | `src/base_model.cpp` |
 | Base character import (FBX + texture → `resources/models/`) | `tools/import_base_model.py` |
-| Character mesh (base model, generated hair, hats, accessories) and skeleton | `src/character_generator.cpp`, `src/mesh_builder.cpp`, `src/skeleton.cpp` |
-| Face scan (front: landmarks, face widths, face outline; sides: profile outline and depths) | `src/face_scan.cpp`, `src/face_shape.h` |
+| Character mesh (base model, hats, accessories) and skeleton | `src/character_generator.cpp`, `src/mesh_builder.cpp`, `src/skeleton.cpp` |
+| Hair fitted to the head (rays from inside the head find its surface and the model's painted hair) | `src/hair_builder.cpp` |
+| Face scan (front: landmarks or dots, face widths, face outline; sides: profile outline and depths) | `src/face_scan.cpp`, `src/face_shape.h` |
 | Texture atlas (recoloring, clothing styles, photo face, facial hair, palette, PS1 colors) | `src/texture_atlas.cpp` |
 | glTF/GLB writer (skin, inverse bind matrices, embedded PNG) | `src/glb_writer.cpp` |
-| JS ↔ engine API (`cd_set_config`, `cd_set_face_view`, `cd_update_face`, `cd_set_retro`, `cd_get_face_shape`, `cd_export_glb`, …) | `src/web_api.cpp` |
-| UI, orbit camera, face scan dialog (camera capture, picture adjustment, live head preview) | `web/` |
+| JS ↔ engine API (`cd_set_config`, `cd_set_face_view`, `cd_set_face_dots`, `cd_update_face`, `cd_set_retro`, `cd_get_face_shape`, `cd_export_glb`, …) | `src/web_api.cpp` |
+| UI, orbit camera, face scan dialog (camera capture, picture adjustment, landmark dots, live head preview) | `web/` |
 | Shaders | `resources/shaders/` |
 
 ## Changing the base character

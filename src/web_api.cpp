@@ -39,6 +39,16 @@ WEB_EXPORT void cd_set_face_view(const Int32 view, const UInt8 *rgba, const Int3
     }
 }
 
+// Landmark dots placed by hand on a view: `count` (u, v) pairs, see DesignerApp::SetFaceDots.
+// A count of 0 clears them. Call cd_update_face afterwards.
+WEB_EXPORT void cd_set_face_dots(const Int32 view, const Float *values, const Int32 count)
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->SetFaceDots(view, values, count);
+    }
+}
+
 WEB_EXPORT void cd_update_face()
 {
     if (auto *app = DesignerApp::GetInstance())
@@ -113,7 +123,8 @@ WEB_EXPORT char *cd_get_config()
     return result;
 }
 
-// JSON of the face structure the head is built from: the scanned photo's, or the default one.
+// JSON of the face structure the head is built from: the scanned photo's, or the default one,
+// and under "dots" the landmark dots of each view (placed by hand, or where the scan found them).
 WEB_EXPORT char *cd_get_face_shape()
 {
     auto *app = DesignerApp::GetInstance();

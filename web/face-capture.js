@@ -8,6 +8,27 @@ const MOUTH_LINE = 0.7;
 // Side views look to the right with the nose tip near this line.
 const PROFILE_NOSE_X = 0.74;
 const PREVIEW_DELAY_MS = 90;
+// How close (in picture pixels of the 256 x 256 output) a pointer has to be to grab a dot.
+const DOT_GRAB_RADIUS = 14;
+
+// Landmark dots, in the order of cd_set_face_dots. u and v are where a dot starts when the scan
+// has not found the feature yet (on the guide lines).
+const EYE_COLOR = '#4f8cff';
+const FRONT_DOTS = [
+    { label: 'Eye', color: EYE_COLOR, u: 0.32, v: EYE_LINE },
+    { label: 'Eye', color: EYE_COLOR, u: 0.68, v: EYE_LINE },
+    { label: 'Nose', color: '#ff9f43', u: 0.5, v: 0.57 },
+    { label: 'Mouth', color: '#ff5d73', u: 0.5, v: 0.68 },
+    { label: 'Chin', color: '#3ddc97', u: 0.5, v: 0.9 },
+    { label: 'Ear', color: '#c08cff', u: 0.13, v: 0.51 },
+    { label: 'Ear', color: '#c08cff', u: 0.87, v: 0.51 },
+];
+const SIDE_DOTS = [
+    { label: 'Eye', color: EYE_COLOR, u: 0.6, v: EYE_LINE },
+    { label: 'Nose', color: '#ff9f43', u: PROFILE_NOSE_X, v: 0.57 },
+    { label: 'Mouth', color: '#ff5d73', u: 0.71, v: MOUTH_LINE },
+    { label: 'Chin', color: '#3ddc97', u: 0.67, v: 0.88 },
+];
 
 // engine: the view index of cd_set_face_view. mirror: whether a picture of this side usually
 // has to be mirrored so the face looks to the right.
@@ -53,6 +74,7 @@ export class FaceCapture {
         this.facingMode = 'user';
         this.pointers = new Map();
         this.pinchStart = null;
+        this.dotDrag = null;
         this.previewTimer = 0;
         this.views = {};
         for (const view of FACE_VIEWS) {
@@ -65,6 +87,8 @@ export class FaceCapture {
                 context: canvas.getContext('2d', { willReadFrequently: true }),
                 rgba: null,
                 thumb: null,
+                // Dots where the engine's scan found the landmarks: [[u, v], ...] or null.
+                detected: null,
             };
         }
         this.current = 'front';
@@ -86,6 +110,9 @@ export class FaceCapture {
             warmth: 0,
             feather: 0.14,
             width: 0.4,
+            // Dots moved by hand, in picture coordinates (see toPicture), or null while the
+            // landmarks are found by the scan.
+            dots: null,
         };
     }
 
@@ -141,6 +168,10 @@ export class FaceCapture {
         $('face-retake').addEventListener('click', () => this.showCameraStep());
         $('face-remove').addEventListener('click', () => this.removeView());
         $('face-apply').addEventListener('click', () => this.apply());
+        $('face-dots-reset').addEventListener('click', () => {
+            this.view.state.dots = null;
+            this.render();
+        });
         $('adj-mirror').addEventListener('click', () => {
             this.view.state.mirror = !this.view.state.mirror;
             this.render();
@@ -185,10 +216,13 @@ export class FaceCapture {
             entry.state = this.defaultState(view);
             entry.rgba = null;
             entry.context.clearRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
+            entry.detected = null;
             if (picture) {
                 const image = new ImageData(new Uint8ClampedArray(picture.rgba), picture.width, picture.height);
                 entry.context.putImageData(image, 0, 0);
                 entry.rgba = new Uint8Array(picture.rgba);
+                // Without a source picture the dots are in output pixels.
+                if (picture.dots) entry.state.dots = toPairs(picture.dots).map(([u, v]) => [u * OUTPUT_SIZE, v * OUTPUT_SIZE]);
             }
             this.updateTab(entry);
         }
@@ -217,6 +251,9 @@ export class FaceCapture {
         }
         this.controls.classList.toggle('side', this.isSide);
         $('camera-tip').textContent = this.view.tip;
+        $('face-dots-tip').textContent = this.isSide
+            ? 'Drag the dots onto the eye, the tip of the nose, the mouth and the chin.'
+            : 'Drag the dots onto the eyes, the bottom of the nose, the mouth, the chin and the ears.';
         $('face-remove').hidden = !this.view.rgba;
         if (this.view.rgba) this.showAdjustStep();
         else this.showCameraStep();
@@ -237,9 +274,11 @@ export class FaceCapture {
         this.stopCamera();
         this.cameraStep.hidden = true;
         this.adjustStep.hidden = false;
-        // Saved pictures from an earlier visit have no source left to move or recolour.
+        // Saved pictures from an earlier visit have no source left to move or recolour (their
+        // dots can still be moved).
         this.controls.hidden = !this.view.source;
         $('face-remove').hidden = false;
+        this.updateDotsUi();
         this.syncSliders();
         this.render();
     }
@@ -368,8 +407,39 @@ export class FaceCapture {
         return rect.width > 0 ? OUTPUT_SIZE / rect.width : 1;
     }
 
+    // Pointer position in output pixels.
+    eventToOutput(event) {
+        const rect = this.preview.getBoundingClientRect();
+        const scale = this.previewScale();
+        return [(event.clientX - rect.left) * scale, (event.clientY - rect.top) * scale];
+    }
+
     onPointerDown(event) {
-        if (!this.view.source) return;
+        const view = this.view;
+        if (!view.rgba) return;
+        // A dot under the pointer is moved; anywhere else the picture is.
+        if (this.pointers.size === 0) {
+            const point = this.eventToOutput(event);
+            const positions = this.dotPositions(view);
+            const radius = Math.max(DOT_GRAB_RADIUS, 22 * this.previewScale());
+            let best = -1;
+            let bestDistance = radius;
+            positions.forEach(([x, y], index) => {
+                const distance = Math.hypot(x - point[0], y - point[1]);
+                if (distance < bestDistance) {
+                    best = index;
+                    bestDistance = distance;
+                }
+            });
+            if (best >= 0) {
+                event.preventDefault();
+                this.preview.setPointerCapture(event.pointerId);
+                if (!view.state.dots) view.state.dots = positions.map((p) => this.toPicture(view, p));
+                this.dotDrag = { pointerId: event.pointerId, index: best };
+                return;
+            }
+        }
+        if (!view.source) return;
         this.preview.setPointerCapture(event.pointerId);
         this.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         if (this.pointers.size === 2) {
@@ -379,6 +449,13 @@ export class FaceCapture {
     }
 
     onPointerMove(event) {
+        if (this.dotDrag && this.dotDrag.pointerId === event.pointerId) {
+            const [x, y] = this.eventToOutput(event);
+            const view = this.view;
+            view.state.dots[this.dotDrag.index] = this.toPicture(view, [clamp(x, 0, OUTPUT_SIZE), clamp(y, 0, OUTPUT_SIZE)]);
+            this.onDotsMoved();
+            return;
+        }
         const previous = this.pointers.get(event.pointerId);
         if (!previous) return;
         const current = { x: event.clientX, y: event.clientY };
@@ -398,6 +475,7 @@ export class FaceCapture {
     }
 
     onPointerUp(event) {
+        if (this.dotDrag && this.dotDrag.pointerId === event.pointerId) this.dotDrag = null;
         this.pointers.delete(event.pointerId);
         if (this.pointers.size < 2) this.pinchStart = null;
     }
@@ -427,6 +505,9 @@ export class FaceCapture {
         const saturation = 1 + state.saturation;
         const warmth = state.warmth * 60;
         const masked = view.id === 'front';
+        const oval = this.faceOval(view);
+        const ovalCos = Math.cos(-oval.angle);
+        const ovalSin = Math.sin(-oval.angle);
 
         for (let y = 0; y < size; y++) {
             for (let x = 0; x < size; x++) {
@@ -442,8 +523,10 @@ export class FaceCapture {
                 data[i + 1] = clamp(luma + (g - luma) * saturation, 0, 255);
                 data[i + 2] = clamp(luma + (b - luma) * saturation, 0, 255);
                 if (masked) {
-                    const u = ((x + 0.5) / size - 0.5) / state.width;
-                    const v = ((y + 0.5) / size - FACE_CENTER_Y) / FACE_RADIUS_Y;
+                    const du = (x + 0.5) / size - oval.cx;
+                    const dv = (y + 0.5) / size - oval.cy;
+                    const u = (ovalCos * du - ovalSin * dv) / oval.rx;
+                    const v = (ovalSin * du + ovalCos * dv) / oval.ry;
                     const edge = clamp((1 - Math.sqrt(u * u + v * v)) / state.feather, 0, 1);
                     data[i + 3] = Math.round(data[i + 3] * edge * edge * (3 - 2 * edge));
                 }
@@ -458,7 +541,131 @@ export class FaceCapture {
         this.renderView(view);
         this.updateTab(view);
         this.drawPreview(view);
+        this.updateDotsUi();
         this.schedulePreview();
+    }
+
+    onDotsMoved() {
+        const view = this.view;
+        // The front picture's mask follows the dots.
+        if (view.id === 'front' && view.source) {
+            this.renderView(view);
+            this.updateTab(view);
+        }
+        this.drawPreview(view);
+        this.updateDotsUi();
+        this.schedulePreview();
+    }
+
+    updateDotsUi() {
+        const manual = Boolean(this.view.state.dots);
+        $('face-dots-reset').hidden = !manual;
+        $('face-dots-state').textContent = manual ? 'Placed by hand' : 'Found by the scan';
+    }
+
+    // The transform of renderView, from source picture pixels to output pixels; null for saved
+    // pictures without a source (their dots are kept in output pixels).
+    pictureTransform(view) {
+        if (!view.source) return null;
+        const state = view.state;
+        const scale = view.baseScale * state.zoom;
+        const angle = (state.rotate * Math.PI) / 180;
+        return {
+            x: OUTPUT_SIZE / 2 + state.offsetX,
+            y: OUTPUT_SIZE * (view.id === 'front' ? FACE_CENTER_Y : 0.5) + state.offsetY,
+            cos: Math.cos(angle),
+            sin: Math.sin(angle),
+            scaleX: state.mirror ? -scale : scale,
+            scaleY: scale,
+            halfWidth: view.source.width / 2,
+            halfHeight: view.source.height / 2,
+        };
+    }
+
+    toOutput(view, [px, py]) {
+        const t = this.pictureTransform(view);
+        if (!t) return [px, py];
+        const x = (px - t.halfWidth) * t.scaleX;
+        const y = (py - t.halfHeight) * t.scaleY;
+        return [t.x + t.cos * x - t.sin * y, t.y + t.sin * x + t.cos * y];
+    }
+
+    // Output pixels to picture coordinates, so moved dots stay on the face when the picture is
+    // moved, zoomed, turned or mirrored afterwards.
+    toPicture(view, [ox, oy]) {
+        const t = this.pictureTransform(view);
+        if (!t) return [ox, oy];
+        const dx = ox - t.x;
+        const dy = oy - t.y;
+        const x = t.cos * dx + t.sin * dy;
+        const y = -t.sin * dx + t.cos * dy;
+        return [x / t.scaleX + t.halfWidth, y / t.scaleY + t.halfHeight];
+    }
+
+    dotSpecs(view) {
+        return view.id === 'front' ? FRONT_DOTS : SIDE_DOTS;
+    }
+
+    // The dots of a view in output pixels: moved by hand, found by the scan, or the defaults.
+    dotPositions(view) {
+        const specs = this.dotSpecs(view);
+        if (view.state.dots) return view.state.dots.map((p) => this.toOutput(view, p));
+        if (view.detected && view.detected.length === specs.length) {
+            return view.detected.map(([u, v]) => [u * OUTPUT_SIZE, v * OUTPUT_SIZE]);
+        }
+        return specs.map((spec) => [spec.u * OUTPUT_SIZE, spec.v * OUTPUT_SIZE]);
+    }
+
+    // Hand placed dots as [u, v, u, v, ...] for the engine (cd_set_face_dots), or null. The
+    // front's eyes and ears are sorted left to right, whatever way the picture is mirrored.
+    dotValues(view) {
+        if (!view.state.dots) return null;
+        const points = this.dotPositions(view).map(([x, y]) => [x / OUTPUT_SIZE, y / OUTPUT_SIZE]);
+        if (view.id === 'front') {
+            if (points[0][0] > points[1][0]) [points[0], points[1]] = [points[1], points[0]];
+            if (points[5][0] > points[6][0]) [points[5], points[6]] = [points[6], points[5]];
+        }
+        return points.flat();
+    }
+
+    // The engine's dots (cd_get_face_shape "dots"): { front: [u, v, ...], right: ..., left: ... }.
+    setDetected(dots) {
+        for (const view of FACE_VIEWS) {
+            const entry = this.views[view.id];
+            const values = dots ? dots[view.id] : null;
+            entry.detected = values && values.length ? toPairs(values) : null;
+        }
+        if (!this.modal.hidden && this.view.rgba && !this.adjustStep.hidden) this.drawPreview(this.view);
+    }
+
+    // The oval the front picture is cut to (normalised output coordinates): the guide oval, or
+    // with dots placed by hand, an oval around them (ear to ear, forehead to chin).
+    faceOval(view) {
+        const state = view.state;
+        if (view.id !== 'front' || !state.dots) {
+            return { cx: 0.5, cy: FACE_CENTER_Y, rx: state.width, ry: FACE_RADIUS_Y, angle: 0 };
+        }
+        const p = this.dotPositions(view).map(([x, y]) => [x / OUTPUT_SIZE, y / OUTPUT_SIZE]);
+        const center = [(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2];
+        const across = [p[1][0] - p[0][0], p[1][1] - p[0][1]];
+        const half = Math.max(Math.hypot(across[0], across[1]) / 2, 0.02);
+        const angle = Math.atan2(across[1], Math.abs(across[0]) || 1e-4);
+        const ax = [Math.cos(angle), Math.sin(angle)];
+        const down = [-ax[1], ax[0]];
+        const along = (point, axis) => (point[0] - center[0]) * axis[0] + (point[1] - center[1]) * axis[1];
+        const chin = Math.max(along(p[4], down), half * 1.5);
+        const ears = Math.abs(along(p[6], ax) - along(p[5], ax)) / 2;
+        const rx = Math.max(ears * 1.02, half * 1.6) * (state.width / 0.4);
+        const top = -chin * 0.95;
+        const bottom = chin + 0.03;
+        const middle = (top + bottom) / 2;
+        return {
+            cx: center[0] + down[0] * middle,
+            cy: center[1] + down[1] * middle,
+            rx,
+            ry: (bottom - top) / 2,
+            angle,
+        };
     }
 
     drawPreview(view) {
@@ -467,7 +674,7 @@ export class FaceCapture {
         context.clearRect(0, 0, size, size);
         if (!view.rgba) return;
         if (view.id === 'front') {
-            const skin = this.averageSkin(view.rgba);
+            const skin = this.averageSkin(view.rgba, this.skinPatches(view));
             context.fillStyle = `rgb(${skin.r}, ${skin.g}, ${skin.b})`;
             context.fillRect(0, 0, size, size);
         }
@@ -478,9 +685,11 @@ export class FaceCapture {
         context.setLineDash([5, 4]);
         context.lineWidth = 1.2;
         context.beginPath();
+        const manual = Boolean(view.state.dots);
         if (view.id === 'front') {
-            context.ellipse(size / 2, size * FACE_CENTER_Y, size * view.state.width, size * FACE_RADIUS_Y, 0, 0, Math.PI * 2);
-        } else {
+            const oval = this.faceOval(view);
+            context.ellipse(size * oval.cx, size * oval.cy, size * oval.rx, size * oval.ry, oval.angle, 0, Math.PI * 2);
+        } else if (!manual) {
             context.ellipse(size * 0.45, size * 0.48, size * 0.27, size * 0.42, 0, 0, Math.PI * 2);
             context.moveTo(size * PROFILE_NOSE_X, size * 0.3);
             context.lineTo(size * PROFILE_NOSE_X, size * 0.82);
@@ -497,11 +706,55 @@ export class FaceCapture {
             context.stroke();
             context.fillText(label, size * 0.87, size * v + 3);
         };
-        guide(EYE_LINE, 'eyes');
-        guide(MOUTH_LINE, 'mouth');
-        if (view.id !== 'front') {
-            context.fillText('nose →', size * PROFILE_NOSE_X - 40, size * 0.28);
+        // With dots placed by hand the picture does not have to follow the guide lines.
+        if (!manual) {
+            guide(EYE_LINE, 'eyes');
+            guide(MOUTH_LINE, 'mouth');
+            if (view.id !== 'front') {
+                context.fillText('nose →', size * PROFILE_NOSE_X - 40, size * 0.28);
+            }
         }
+        context.restore();
+        this.drawDots(view);
+    }
+
+    drawDots(view) {
+        const context = this.previewContext;
+        const specs = this.dotSpecs(view);
+        const positions = this.dotPositions(view);
+        const manual = Boolean(view.state.dots);
+        context.save();
+        // Lines between the dots: across the eyes, and down the middle of the face.
+        context.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+        context.lineWidth = 1;
+        context.setLineDash([2, 3]);
+        context.beginPath();
+        const chain = view.id === 'front' ? [[0, 1], [2, 3], [3, 4]] : [[1, 2], [2, 3]];
+        for (const [a, b] of chain) {
+            context.moveTo(...positions[a]);
+            context.lineTo(...positions[b]);
+        }
+        context.stroke();
+        context.setLineDash([]);
+        context.font = '600 9px system-ui, sans-serif';
+        context.textBaseline = 'middle';
+        positions.forEach(([x, y], index) => {
+            const spec = specs[index];
+            context.beginPath();
+            context.arc(x, y, 4.5, 0, Math.PI * 2);
+            context.fillStyle = manual ? spec.color : 'rgba(20, 22, 30, 0.35)';
+            context.fill();
+            context.lineWidth = 1.6;
+            context.strokeStyle = manual ? '#fff' : spec.color;
+            context.stroke();
+            const right = x < OUTPUT_SIZE - 40;
+            context.textAlign = right ? 'left' : 'right';
+            context.lineWidth = 2.5;
+            context.strokeStyle = 'rgba(10, 12, 18, 0.8)';
+            context.strokeText(spec.label, x + (right ? 7 : -7), y);
+            context.fillStyle = '#fff';
+            context.fillText(spec.label, x + (right ? 7 : -7), y);
+        });
         context.restore();
     }
 
@@ -519,20 +772,33 @@ export class FaceCapture {
         $('face-scan-info').textContent = text;
     }
 
-    averageSkin(rgba) {
+    // Where the front picture's skin is sampled: the cheeks and the forehead, from the dots.
+    skinPatches(view) {
+        if (!view.state.dots && !view.detected) {
+            return [[0.3, 0.58], [0.7, 0.58], [0.5, 0.3], [0.38, 0.62], [0.62, 0.62]];
+        }
+        const p = this.dotPositions(view).map(([x, y]) => [x / OUTPUT_SIZE, y / OUTPUT_SIZE]);
+        const eyes = [(p[0][0] + p[1][0]) / 2, (p[0][1] + p[1][1]) / 2];
+        const half = Math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1]) / 2;
+        const cheekV = eyes[1] + (p[2][1] - eyes[1]) * 0.75;
+        return [
+            [eyes[0] - half * 1.1, cheekV], [eyes[0] + half * 1.1, cheekV],
+            [eyes[0], eyes[1] - half * 0.9], [eyes[0], eyes[1] + (p[2][1] - eyes[1]) * 0.45],
+        ];
+    }
+
+    averageSkin(rgba, regions) {
         const size = OUTPUT_SIZE;
         let r = 0;
         let g = 0;
         let b = 0;
         let count = 0;
-        const regions = [
-            [0.3, 0.58], [0.7, 0.58], [0.5, 0.3], [0.38, 0.62], [0.62, 0.62],
-        ];
         for (const [cu, cv] of regions) {
             for (let dy = -6; dy <= 6; dy++) {
                 for (let dx = -6; dx <= 6; dx++) {
                     const x = Math.round(cu * size) + dx;
                     const y = Math.round(cv * size) + dy;
+                    if (x < 0 || y < 0 || x >= size || y >= size) continue;
                     const i = (y * size + x) * 4;
                     if (rgba[i + 3] < 200) continue;
                     r += rgba[i];
@@ -552,12 +818,14 @@ export class FaceCapture {
         const result = {};
         for (const view of FACE_VIEWS) {
             const entry = this.views[view.id];
-            result[view.id] = entry.rgba ? { rgba: entry.rgba, width: OUTPUT_SIZE, height: OUTPUT_SIZE, canvas: entry.canvas } : null;
+            result[view.id] = entry.rgba
+                ? { rgba: entry.rgba, width: OUTPUT_SIZE, height: OUTPUT_SIZE, canvas: entry.canvas, dots: this.dotValues(entry) }
+                : null;
         }
         const front = this.views.front;
         result.skinHex = null;
         if (front.rgba && front.source && $('adj-match-skin').checked) {
-            const skin = this.averageSkin(front.rgba);
+            const skin = this.averageSkin(front.rgba, this.skinPatches(front));
             result.skinHex = '#' + [skin.r, skin.g, skin.b].map((c) => c.toString(16).padStart(2, '0')).join('');
         }
         return result;
@@ -576,6 +844,13 @@ export class FaceCapture {
         this.hide();
         this.onApply(views);
     }
+}
+
+// [a, b, c, d, ...] to [[a, b], [c, d], ...].
+function toPairs(values) {
+    const pairs = [];
+    for (let i = 0; i + 1 < values.length; i += 2) pairs.push([values[i], values[i + 1]]);
+    return pairs;
 }
 
 export async function decodeFaceDataUrl(dataUrl) {

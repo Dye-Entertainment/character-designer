@@ -1,6 +1,7 @@
 #include "character_generator.h"
 #include "base_model.h"
 #include "character_config.h"
+#include "hair_builder.h"
 #include "mesh_builder_utils.h"
 #include "skeleton_utils.h"
 #include "math/evogine_math.h"
@@ -251,167 +252,49 @@ void AddClothing(BuildContext &context)
     }
 }
 
-void AddSpikes(BuildContext &context, const Float shell_scale)
-{
-    const auto &m = context.metrics;
-    const Float s = m.scale;
-    const FVec3 directions[] = {
-        FVec3(0.0f, 1.0f, 0.2f),   FVec3(0.5f, 0.9f, 0.1f),   FVec3(-0.5f, 0.9f, 0.1f),
-        FVec3(0.0f, 0.8f, -0.6f),  FVec3(0.55f, 0.6f, -0.5f), FVec3(-0.55f, 0.6f, -0.5f),
-        FVec3(0.3f, 0.85f, 0.55f), FVec3(-0.3f, 0.85f, 0.55f)
-    };
-    for (const FVec3 &direction : directions)
-    {
-        const FVec3 dir = math::GetNormalized(direction);
-        const FVec3 base = m.headCenter + dir * m.headHalfExtents * shell_scale * 0.92f;
-        const FVec3 tip = base + dir * 0.08f * s;
-        const FVec3 helper = std::fabs(dir.y) > 0.9f ? FVec3(1.0f, 0.0f, 0.0f) : FVec3(0.0f, 1.0f, 0.0f);
-        const FVec3 u = math::GetNormalized(math::GetCrossProduct(dir, helper)) * 0.035f * s;
-        const FVec3 v = math::GetNormalized(math::GetCrossProduct(dir, u)) * 0.035f * s;
-        TubeDescription spike;
-        spike.sides = 4;
-        TubeRing base_ring;
-        base_ring.center = base;
-        base_ring.axisU = u;
-        base_ring.axisV = v;
-        base_ring.skin = RigidSkin(JointId::HEAD);
-        TubeRing tip_ring = base_ring;
-        tip_ring.center = tip;
-        tip_ring.axisU = u * 0.02f;
-        tip_ring.axisV = v * 0.02f;
-        spike.rings = {base_ring, tip_ring};
-        spike.bandSlots = {ColorSlot::HAIR};
-        AddTube(context.mesh, spike);
-    }
-}
-
-
+// The hair is fitted to the deformed head and body (hair_builder.cpp).
 void AddHair(BuildContext &context)
 {
-    const auto &config = context.config;
-    const auto &m = context.metrics;
-    const Float s = m.scale;
-
-    auto add_shell = [&context, &m](const FVec3 &scale, const FVec3 &offset,
-                                    std::function<Bool(const FVec3 &)> include)
+    HairFit fit;
+    const size_t part_count = std::min(context.parts.size(), context.model.parts.size());
+    for (size_t index = 0; index < part_count; ++index)
     {
-        CubeSphereDescription shell = HeadShell(m, scale, ColorSlot::HAIR);
-        shell.center = shell.center + offset;
-        shell.include = std::move(include);
-        AddCubeSphere(context.mesh, shell);
-    };
-
-    auto short_cut = [](const FVec3 &c)
-    {
-        if (c.z > 0.99f)
+        const DeformedPart &deformed = context.parts[index];
+        std::vector<SurfaceTriangle> *target = deformed.part == BasePart::HEAD    ? &fit.head
+                                               : deformed.part == BasePart::TORSO ? &fit.body
+                                                                                  : nullptr;
+        if (target == nullptr)
         {
-            return c.y > 0.5f;
+            continue;
         }
-        return c.y > -0.35f + 0.55f * std::max(c.z, 0.0f);
-    };
-
-    switch (config.hair)
-    {
-    // Bald, buzz and short hair are painted on the head's texture (texture_atlas.cpp).
-    case HairStyle::BALD:
-        context.hairScale = 1.0f;
-        break;
-    case HairStyle::BUZZ:
-        context.hairScale = 1.02f;
-        break;
-    case HairStyle::SHORT:
-        context.hairScale = 1.05f;
-        break;
-    case HairStyle::SPIKY:
-        context.hairScale = 1.25f;
-        add_shell(FVec3(1.07f, 1.08f, 1.07f), FVec3::Zero(), short_cut);
-        AddSpikes(context, 1.08f);
-        break;
-    case HairStyle::BOB:
-    case HairStyle::LONG:
-    {
-        context.hairScale = 1.13f;
-        add_shell(FVec3(1.13f, 1.12f, 1.12f), FVec3(0.0f, 0.005f * s, -0.005f * s),
-                  [](const FVec3 &c)
-                  {
-                      if (c.z > 0.99f)
-                      {
-                          return c.y > 0.45f;
-                      }
-                      if (c.z > 0.5f)
-                      {
-                          return c.y > -0.55f;
-                      }
-                      return c.y > -0.99f;
-                  });
-        if (config.hair == HairStyle::LONG)
+        const BaseMeshPart &part = context.model.parts[index];
+        const std::vector<UInt32> &triangles = part.triangles;
+        for (size_t i = 0; i + 2 < triangles.size(); i += 3)
         {
-            const Float neck_height = m.neckBaseHeight + 0.03f * s;
-            CubeSphereDescription back;
-            back.center = FVec3(0.0f, m.headCenter.y - 0.17f * s, -m.headHalfExtents.z * 0.85f);
-            back.axisX = FVec3(m.headHalfExtents.x * 1.08f, 0.0f, 0.0f);
-            back.axisY = FVec3(0.0f, 0.17f * s, 0.0f);
-            back.axisZ = FVec3(0.0f, 0.0f, 0.045f * s);
-            back.subdivisions = 2;
-            back.roundness = 0.3f;
-            back.slot = ColorSlot::HAIR;
-            back.skinAt = [neck_height](const FVec3 &position)
+            const UInt32 a = triangles[i];
+            const UInt32 b = triangles[i + 1];
+            const UInt32 c = triangles[i + 2];
+            target->push_back({deformed.positions[a], deformed.positions[b], deformed.positions[c]});
+            if (target == &fit.head)
             {
-                return position.y > neck_height ? RigidSkin(JointId::HEAD)
-                                                : RigidSkin(JointId::CHEST);
-            };
-            AddCubeSphere(context.mesh, back);
+                fit.headUV.push_back({part.vertices[a].uv, part.vertices[b].uv, part.vertices[c].uv});
+            }
         }
-        break;
     }
-    case HairStyle::PONYTAIL:
+    const BaseModel &model = context.model;
+    fit.isHair = [&model](const FVec2 &uv)
     {
-        context.hairScale = 1.09f;
-        add_shell(FVec3(1.08f, 1.09f, 1.08f), FVec3(0.0f, 0.005f * s, 0.0f), short_cut);
-        const FVec3 root =
-            m.headCenter + FVec3(0.0f, 0.03f * s, -m.headHalfExtents.z * 1.05f);
-        TubeDescription tail;
-        tail.sides = 6;
-        const SkinWeights head_skin = RigidSkin(JointId::HEAD);
-        auto ring = [&](const FVec3 &center, const Float radius)
-        {
-            TubeRing r;
-            r.center = center;
-            r.axisU = FVec3(radius, 0.0f, 0.0f);
-            r.axisV = FVec3(0.0f, radius * 0.6f, radius * 0.8f);
-            r.skin = head_skin;
-            return r;
-        };
-        tail.rings = {
-            ring(root + FVec3(0.0f, 0.0f, 0.02f * s), 0.03f * s),
-            ring(root + FVec3(0.0f, 0.0f, -0.01f * s), 0.03f * s),
-            ring(root + FVec3(0.0f, -0.005f * s, -0.012f * s), 0.04f * s),
-            ring(root + FVec3(0.0f, -0.08f * s, -0.06f * s), 0.045f * s),
-            ring(root + FVec3(0.0f, -0.2f * s, -0.07f * s), 0.012f * s)
-        };
-        tail.bandSlots = {ColorSlot::DARK, ColorSlot::HAIR, ColorSlot::HAIR, ColorSlot::HAIR};
-        tail.capEnd = true;
-        tail.endCapSlot = ColorSlot::HAIR;
-        AddTube(context.mesh, tail);
-        break;
-    }
-    case HairStyle::MOHAWK:
-        context.hairScale = 1.0f;
-        add_shell(FVec3(0.3f, 1.35f, 1.12f), FVec3(0.0f, 0.0f, 0.0f),
-                  [](const FVec3 &c) { return c.y > -0.2f && !(c.z > 0.99f && c.y < 0.7f); });
-        break;
-    case HairStyle::AFRO:
-        context.hairScale = 1.45f;
-        {
-            CubeSphereDescription afro = HeadShell(m, FVec3(1.45f, 1.4f, 1.4f), ColorSlot::HAIR);
-            afro.center = afro.center + FVec3(0.0f, 0.04f * s, -0.02f * s);
-            afro.roundness = 0.85f;
-            afro.include = [](const FVec3 &c)
-            { return c.y > -0.45f && !(c.z > 0.3f && c.y < 0.15f); };
-            AddCubeSphere(context.mesh, afro);
-        }
-        break;
-    }
+        const Int32 x = static_cast<Int32>(uv.x * static_cast<Float>(model.textureWidth));
+        const Int32 y = static_cast<Int32>(uv.y * static_cast<Float>(model.textureHeight));
+        return model.GetTexel(x, y).region == TextureRegion::HAIR;
+    };
+    const BaseFaceLandmarks &lm = context.model.face;
+    fit.brow = Deform(context, BasePart::HEAD, lm.brow);
+    fit.eyes = Deform(context, BasePart::HEAD, lm.bridge);
+    fit.mouth = Deform(context, BasePart::HEAD, lm.mouth);
+    fit.chin = Deform(context, BasePart::HEAD, lm.chin);
+    fit.hairline = Deform(context, BasePart::HEAD, lm.hairline);
+    context.hairScale = AddHairMesh(context.mesh, context.config, context.metrics, fit);
 }
 
 void AddHat(BuildContext &context)

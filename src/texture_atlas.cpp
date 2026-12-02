@@ -489,22 +489,26 @@ std::array<Float, 4> SamplePhoto(const FacePhoto &photo, const Float u, const Fl
 }
 
 // Where base texture position (tx, ty) of the face is on the photo: the eyes, mouth and chin
-// of the photo land on the eyes, mouth and chin of the texture (and so of the mesh).
+// of the photo land on the eyes, mouth and chin of the texture (and so of the mesh). The photo
+// face may be off centre and tilted (FaceShape::centerU, eyeTilt).
 FVec2 TextureToPhoto(const PhotoMapping &mapping, const Float tx, const Float ty)
 {
     const FaceTexels &face = mapping.face;
     const FaceShape &shape = mapping.shape;
-    const Float u = 0.5f + (tx - face.centerX) / face.eyeHalfSpacing * shape.eyeHalfSpacing;
-    Float v;
+    const Float x = (tx - face.centerX) / face.eyeHalfSpacing * shape.eyeHalfSpacing;
+    Float y;
     if (ty <= face.mouthY)
     {
-        v = shape.eyeV + (ty - face.eyeY) * (shape.mouthV - shape.eyeV) / (face.mouthY - face.eyeY);
+        y = (ty - face.eyeY) * (shape.mouthV - shape.eyeV) / (face.mouthY - face.eyeY);
     }
     else
     {
-        v = shape.mouthV + (ty - face.mouthY) * (shape.chinV - shape.mouthV) / (face.chinY - face.mouthY);
+        y = shape.mouthV - shape.eyeV +
+            (ty - face.mouthY) * (shape.chinV - shape.mouthV) / (face.chinY - face.mouthY);
     }
-    return FVec2{u, v};
+    const Float c = std::cos(shape.eyeTilt);
+    const Float s = std::sin(shape.eyeTilt);
+    return FVec2{shape.centerU + c * x - s * y, shape.eyeV + s * x + c * y};
 }
 
 // Colour gain that brings the photo's skin to the character's skin colour, so the face blends
@@ -514,9 +518,10 @@ Rgb PhotoSkinGain(const FacePhoto &photo, const FaceShape &shape, const Rgb &ski
     Rgb sum{0.0f, 0.0f, 0.0f};
     Float weight = 0.0f;
     const Float cheek_v = (shape.eyeV + shape.mouthV) * 0.5f;
+    const Float u = shape.centerU;
     const FVec2 samples[] = {
-        {0.5f - shape.eyeHalfSpacing * 1.1f, cheek_v}, {0.5f + shape.eyeHalfSpacing * 1.1f, cheek_v},
-        {0.5f, shape.browV - 0.06f}, {0.5f, (shape.mouthV + shape.chinV) * 0.5f + 0.02f}
+        {u - shape.eyeHalfSpacing * 1.1f, cheek_v}, {u + shape.eyeHalfSpacing * 1.1f, cheek_v},
+        {u, shape.browV - 0.06f}, {u, (shape.mouthV + shape.chinV) * 0.5f + 0.02f}
     };
     for (const FVec2 &center : samples)
     {

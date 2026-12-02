@@ -112,7 +112,12 @@
                 <div class="face-step" id="face-step-adjust" hidden>
                     <div class="adjust-preview">
                         <canvas id="face-adjust-canvas" width="256" height="256" aria-label="Picture adjustment"></canvas>
-                        <p class="adjust-tip">Drag to move · pinch or scroll to zoom · eyes and mouth on the lines</p>
+                        <p class="adjust-tip">Drag the picture to move it · pinch or scroll to zoom · drag a dot to put it on your face</p>
+                    </div>
+                    <div class="dots-bar">
+                        <span class="dots-state" id="face-dots-state"></span>
+                        <span class="dots-tip" id="face-dots-tip"></span>
+                        <button class="secondary small" id="face-dots-reset" hidden>Reset dots</button>
                     </div>
                     <div class="modal-actions">
                         <button class="secondary" id="face-remove">Remove view</button>
@@ -141,7 +146,7 @@
             <label class="toggle front-only"><input type="checkbox" id="adj-match-skin" checked><span>Match body skin to photo</span></label>
             <div class="side-only">
                 <button class="secondary small" id="adj-mirror">Mirror picture</button>
-                <span class="info">The face must look to the right, nose on the dotted line.</span>
+                <span class="info">The face must look to the right. Put the nose on the dotted line, or drag the dots onto the face.</span>
             </div>
         </div>
 
