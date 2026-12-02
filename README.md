@@ -1,6 +1,6 @@
 # Low Poly Character Designer
 
-A browser-based character creator built on the **evogine** engine and compiled to WebAssembly. You pick a body, clothes, hair, a hat and accessories. You can put your own face on the character with your phone or webcam. You then export a **T-pose, skinned, rigged low poly mesh** (`.glb`) in a PS1 style to use in games.
+A browser-based character creator built on the **evogine** engine and compiled to WebAssembly. You pick a body, clothes, hair, a hat and accessories. You can scan your own face onto the character from pictures taken with your phone or webcam, or from a reference sheet. You then export a **T-pose, skinned, rigged low poly mesh** (`.glb`) in a PS1 style to use in games.
 
 **Live:** https://dye-entertainment.github.io/character-designer/
 
@@ -8,20 +8,19 @@ A browser-based character creator built on the **evogine** engine and compiled t
 
 - **Base character:** an artist-made, textured low poly adult man (in `assets/base_character/`), rigged and posed into a T-pose by the designer. Everything below changes this model: its shape, and its texture, which is repainted with your colors while keeping its shading, folds and skin detail.
 - **Body:** height, build and head size, plus skin tone.
-- **Face:** eye color, painted mustache, goatee or beard, **or your own photo**.
+- **Face:** eye color, painted mustache, goatee or beard, **or a scan of your own face**.
 - **Hair:** bald, buzz, short (the model's own hair, recolored), or spiky, bob, long, ponytail, mohawk or afro.
 - **Tops:** polo shirt, long sleeve, tank top, hoodie, jacket or none, each with a main and a second color (buttons, hoodie pocket and strings, the shirt under the jacket).
 - **Bottoms:** pants, shorts, skirt or underwear.
 - **Shoes:** shoes, sneakers, boots or barefoot.
 - **Hats:** cap, beanie, top hat, cowboy, wizard, crown, viking or party.
 - **Extras:** glasses, sunglasses, backpack, scarf, cape, belt and watch.
-- **Camera face capture:** works on desktop and mobile (front or back camera), or upload a photo. The photo is scanned for the eyes, brows, nose, mouth and chin and the forehead, cheek and jaw widths. Only the face itself (no background, hair or neck) is put on the model's face, with the photo's eyes, mouth and chin on the model's eyes, mouth and chin, at twice the resolution of the rest of the texture. Its colors are matched to the skin, and the model's own face is blurred away underneath so it never shows through. The scanned widths make the head's face wider or narrower. You can adjust the photo first:
-  - move, zoom and rotate it, using the eye and mouth guide lines
-  - change brightness, contrast, saturation and warmth
-  - set the edge blend and face width
-  - optionally match the body's skin color to the photo
+- **Face scan:** take or upload pictures of the face from the **front**, the **right side** and the **left side** (the sides are optional). One picture holding several views, such as a character reference sheet, can be used for every view: move and zoom it to the matching head. Works on desktop and mobile (front or back camera). The dialog shows a live **3D head preview** that updates while you change any setting and turns to the side you are working on.
+  - **Front:** the picture is scanned for the eyes, brows, nose, mouth and chin and the forehead, cheek and jaw widths. Only the face itself (no background, hair or neck) is put on the model's face, with the picture's eyes, mouth and chin on the model's eyes, mouth and chin, at twice the resolution of the rest of the texture. Its colors are matched to the skin, and the model's own face is blurred away underneath so it never shows through. The scanned widths make the face wider or narrower.
+  - **Sides:** the face outline is traced (against the background, or by skin color on a busy background) and compared with the base model's own profile. The head mesh is changed to match: how far the nose, brow, lips and chin stick out, and, on a plain background, the length of the head from front to back. With both sides, the two are averaged. Below the 3D head the dialog shows what was measured, or why a side view could not be read.
+  - Each view is lined up on the same eye and mouth guide lines (side views look to the right; **Mirror picture** flips a picture that looks left). You can move, zoom and rotate each picture, and change the front picture's brightness, contrast, saturation, warmth, edge blend and face width, and optionally match the body's skin color to it. **Cancel** puts the previous face back.
 - **PS1 look:** the texture is in 15-bit color with ordered dithering and uses nearest filtering. The **PS1** button in the preview turns on a low resolution render with vertex snapping and dithering (on by default).
-- **Randomize**, camera presets, and orbit/pinch-zoom. Your design, photo and PS1 setting are kept in `localStorage`.
+- **Randomize**, camera presets, and orbit/pinch-zoom. Your design, face scan pictures and PS1 setting are kept in `localStorage`.
 
 ## Export format
 
@@ -39,14 +38,14 @@ A browser-based character creator built on the **evogine** engine and compiled t
 | Part | Where |
 | --- | --- |
 | Rendering (SDL + OpenGL/WebGL2 backend, renderer, materials, asset manager) | evogine |
-| Base character: loading, body shape deformation, skin weights | `src/base_model.cpp` |
+| Base character: loading, its face profile, body and head shape deformation, skin weights | `src/base_model.cpp` |
 | Base character import (FBX + texture → `resources/models/`) | `tools/import_base_model.py` |
 | Character mesh (base model, generated hair, hats, accessories) and skeleton | `src/character_generator.cpp`, `src/mesh_builder.cpp`, `src/skeleton.cpp` |
-| Face photo scan (landmarks, face widths, face outline) | `src/face_scan.cpp`, `src/face_shape.h` |
+| Face scan (front: landmarks, face widths, face outline; sides: profile outline and depths) | `src/face_scan.cpp`, `src/face_shape.h` |
 | Texture atlas (recoloring, clothing styles, photo face, facial hair, palette, PS1 colors) | `src/texture_atlas.cpp` |
 | glTF/GLB writer (skin, inverse bind matrices, embedded PNG) | `src/glb_writer.cpp` |
-| JS ↔ engine API (`cd_set_config`, `cd_set_face_photo`, `cd_set_retro`, `cd_get_face_shape`, `cd_export_glb`, …) | `src/web_api.cpp` |
-| UI, orbit camera, camera capture and photo adjustment | `web/` |
+| JS ↔ engine API (`cd_set_config`, `cd_set_face_view`, `cd_update_face`, `cd_set_retro`, `cd_get_face_shape`, `cd_export_glb`, …) | `src/web_api.cpp` |
+| UI, orbit camera, face scan dialog (camera capture, picture adjustment, live head preview) | `web/` |
 | Shaders | `resources/shaders/` |
 
 ## Changing the base character
