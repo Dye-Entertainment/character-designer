@@ -6,6 +6,7 @@
 
 #include "compiled/warning_off.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include "compiled/warning_on.h"
 
@@ -14,6 +15,7 @@ namespace
 constexpr Float PI = 3.14159265358979f;
 constexpr Float HEAD_ROUNDNESS = 0.6f;
 constexpr UInt32 HEAD_SUBDIVISIONS = 4;
+constexpr UInt32 TORSO_SIDES = 12;
 
 enum class LimbAxis : UInt8
 {
@@ -27,6 +29,7 @@ struct LimbStation
     Float radiusA = 0.0f;
     Float radiusB = 0.0f;
     SkinWeights skin;
+    std::vector<Float> sideScale;
 };
 
 struct LimbDescription
@@ -42,12 +45,40 @@ struct LimbDescription
     std::function<ColorSlot(size_t band, UInt32 side, ColorSlot slot)> slotOverride;
 };
 
+// The head is a ring mesh laid over the same rounded cube as the hair and hat shells. Rows sit on
+// the face landmarks (FaceShape) and the front face is sculpted per row and column, so the
+// skull, brow, eye sockets, nose, cheekbones, lips and chin follow the drawn or scanned face.
+constexpr size_t HEAD_ROWS = 10;
+constexpr size_t HEAD_COLUMNS = 5;
+
+struct HeadSculpt
+{
+    // Rows top to bottom in cube face coordinates (1 = crown edge, -1 = under the chin).
+    std::array<Float, HEAD_ROWS> rowCy{};
+    std::array<Float, HEAD_ROWS> rowWidth{};
+    // Columns from the centre line outward: centre, nose, eye, cheek, face edge.
+    std::array<Float, HEAD_COLUMNS> columnCx{};
+    // Forward offset of the front face, in head half depths.
+    std::array<std::array<Float, HEAD_COLUMNS>, HEAD_ROWS> depth{};
+};
+
+struct HeadPoint
+{
+    FVec3 cube{0.0f, 0.0f, 0.0f};
+    FVec3 base{0.0f, 0.0f, 0.0f};
+    FVec3 position{0.0f, 0.0f, 0.0f};
+    FVec2 faceUv{0.0f, 0.0f};
+    Bool front = false;
+};
+
 struct BuildContext
 {
     const CharacterConfig &config;
     const Skeleton &skeleton;
     const BodyMetrics &metrics;
     MeshBuilder &mesh;
+    const FaceShape &face;
+    HeadSculpt sculpt;
     Float hairScale = 1.0f;
 };
 
@@ -63,15 +94,34 @@ FVec3 Lerp(const FVec3 &a, const FVec3 &b, const Float t)
 
 TubeRing MakeLimbRing(const LimbDescription &limb, const LimbStation &station, const Float inflate)
 {
-    if (limb.axis == LimbAxis::X)
+    TubeRing ring =
+        limb.axis == LimbAxis::X
+            ? MakeRingX(station.center, station.radiusA * inflate, station.radiusB * inflate,
+                        station.skin)
+            : MakeRingY(station.center, station.radiusA * inflate, station.radiusB * inflate,
+                        station.skin);
+    ring.sideScale = station.sideScale;
+    return ring;
+}
+
+// Per side radius multipliers for a ring of `sides` sides: `shape` maps the side's angle (0 =
+// +x / up, PI / 2 = +z, the front) to its scale.
+template <typename TShape>
+std::vector<Float> ShapeSides(const UInt32 sides, const Float angle_offset, TShape shape)
+{
+    std::vector<Float> scales(sides);
+    for (UInt32 k = 0; k < sides; ++k)
     {
-        return MakeRingX(
-            station.center, station.radiusA * inflate, station.radiusB * inflate, station.skin
-        );
+        scales[k] = shape(angle_offset + 2.0f * PI * static_cast<Float>(k) / sides);
     }
-    return MakeRingY(
-        station.center, station.radiusA * inflate, station.radiusB * inflate, station.skin
-    );
+    return scales;
+}
+
+// Bump of height `amount` centred on `center` (radians) with half width `width`.
+Float AngleBump(const Float angle, const Float center, const Float width, const Float amount)
+{
+    const Float delta = std::fabs(std::remainder(angle - center, 2.0f * PI));
+    return delta >= width ? 0.0f : amount * (1.0f - delta / width);
 }
 
 void AddLimb(MeshBuilder &mesh, const LimbDescription &limb)
@@ -113,13 +163,119 @@ void AddLimb(MeshBuilder &mesh, const LimbDescription &limb)
     AddTube(mesh, tube);
 }
 
-FVec3 HeadSurface(const BodyMetrics &metrics, const FVec3 &cube_point, const Float push)
+HeadSculpt CreateHeadSculpt(const FaceShape &face)
 {
-    const FVec3 sphere = math::GetNormalized(cube_point);
-    const FVec3 local = Lerp(cube_point, sphere, HEAD_ROUNDNESS);
-    const FVec3 position = metrics.headCenter + local * metrics.headHalfExtents;
-    const FVec3 outward = math::GetNormalized(local * metrics.headHalfExtents);
-    return position + outward * push;
+    HeadSculpt sculpt;
+    const Float nose_tip_v = face.eyeV + (face.noseV - face.eyeV) * 0.7f;
+    const Float lip_chin_v = (face.mouthV + face.chinV) * 0.5f;
+    const std::array<Float, HEAD_ROWS> row_v = {
+        0.0f, face.browV * 0.5f, face.browV, face.eyeV, nose_tip_v,
+        face.noseV, face.mouthV, lip_chin_v, face.chinV, 1.0f
+    };
+    for (size_t row = 0; row < HEAD_ROWS; ++row)
+    {
+        sculpt.rowCy[row] = 1.0f - 2.0f * row_v[row];
+    }
+
+    const Float jaw_top = face.cheekWidth + (face.jawWidth - face.cheekWidth) * 0.45f;
+    const Float chin = face.jawWidth + (face.chinWidth - face.jawWidth) * 0.55f;
+    sculpt.rowWidth = {
+        1.0f, face.foreheadWidth, (face.foreheadWidth + 1.0f) * 0.5f, 1.0f, face.cheekWidth,
+        face.cheekWidth, jaw_top, face.jawWidth, chin, face.chinWidth
+    };
+
+    const Float eye_cx = 2.0f * face.eyeHalfSpacing;
+    const Float nose_cx = std::min(2.0f * face.noseHalfWidth, eye_cx * 0.6f);
+    const Float cheek_cx = std::min(0.92f, (eye_cx + 1.0f) * 0.5f + 0.04f);
+    sculpt.columnCx = {0.0f, nose_cx, eye_cx, cheek_cx, 1.0f};
+
+    const Float nose = face.noseDepth;
+    const Float brow = face.browDepth;
+    const Float chin_depth = face.chinDepth;
+    sculpt.depth = {{
+        {0.0f, 0.0f, 0.0f, 0.0f, 0.0f},                                 // crown edge
+        {0.02f, 0.02f, 0.01f, 0.0f, 0.0f},                              // forehead
+        {0.03f * brow, 0.05f * brow, 0.06f * brow, 0.02f * brow, 0.0f}, // brow ridge
+        {0.06f * nose, -0.01f, -0.05f, -0.01f, 0.0f},                   // bridge, eye sockets
+        {0.22f * nose, 0.05f * nose, 0.01f, 0.0f, 0.0f},                // nose tip
+        {0.09f * nose, 0.07f, 0.04f, 0.02f, 0.0f},                      // nostrils, cheekbones
+        {0.05f, 0.03f, 0.0f, -0.01f, 0.0f},                             // lips
+        {-0.01f, -0.01f, -0.02f, -0.02f, 0.0f},                         // under the lip
+        {0.05f * chin_depth, 0.03f * chin_depth, -0.01f, -0.02f, 0.0f}, // chin
+        {-0.02f, -0.02f, 0.0f, 0.0f, 0.0f}                              // under the chin
+    }};
+    return sculpt;
+}
+
+// Index of the segment [i, i + 1] of a monotonic table that holds value, and the blend in it.
+template <size_t TSize>
+size_t FindSegment(const std::array<Float, TSize> &table, const Float value, Float &t)
+{
+    const Bool descending = table.front() > table.back();
+    for (size_t i = 0; i + 1 < TSize; ++i)
+    {
+        const Float a = table[i];
+        const Float b = table[i + 1];
+        const Bool inside = descending ? value <= a && value >= b : value >= a && value <= b;
+        if (inside || i + 2 == TSize)
+        {
+            t = std::fabs(b - a) > 1e-6f ? std::clamp((value - a) / (b - a), 0.0f, 1.0f) : 0.0f;
+            return i;
+        }
+    }
+    t = 0.0f;
+    return 0;
+}
+
+Float RowWidth(const HeadSculpt &sculpt, const Float cy)
+{
+    Float t = 0.0f;
+    const size_t row = FindSegment(sculpt.rowCy, std::clamp(cy, -1.0f, 1.0f), t);
+    return sculpt.rowWidth[row] + (sculpt.rowWidth[row + 1] - sculpt.rowWidth[row]) * t;
+}
+
+Float FrontDepth(const HeadSculpt &sculpt, const Float cx, const Float cy)
+{
+    Float row_t = 0.0f;
+    Float column_t = 0.0f;
+    const size_t row = FindSegment(sculpt.rowCy, std::clamp(cy, -1.0f, 1.0f), row_t);
+    const size_t column = FindSegment(sculpt.columnCx, std::min(std::fabs(cx), 1.0f), column_t);
+    auto at = [&sculpt, column, column_t](const size_t r)
+    {
+        return sculpt.depth[r][column] +
+               (sculpt.depth[r][column + 1] - sculpt.depth[r][column]) * column_t;
+    };
+    return at(row) + (at(row + 1) - at(row)) * row_t;
+}
+
+// Maps a point on the [-1, 1] cube around the head to the sculpted head surface.
+HeadPoint MakeHeadPoint(const BodyMetrics &metrics, const HeadSculpt &sculpt, const FVec3 &cube)
+{
+    HeadPoint point;
+    point.cube = cube;
+    const FVec3 rounded = Lerp(cube, math::GetNormalized(cube), HEAD_ROUNDNESS);
+    point.base = metrics.headCenter + rounded * metrics.headHalfExtents;
+
+    // The face side takes the full jaw and cheek width, the back of the skull only half of it.
+    const Float frontness = 0.5f + 0.25f * (std::clamp(cube.z, -1.0f, 1.0f) + 1.0f);
+    const Float width = 1.0f + (RowWidth(sculpt, cube.y) - 1.0f) * frontness;
+    FVec3 local = rounded;
+    local.x *= width;
+    point.front = cube.z > 0.999f;
+    if (point.front)
+    {
+        local.z += FrontDepth(sculpt, cube.x, cube.y);
+        point.faceUv = GetFaceUV(0.5f + 0.5f * cube.x * width, 0.5f - 0.5f * cube.y);
+    }
+    point.position = metrics.headCenter + local * metrics.headHalfExtents;
+    return point;
+}
+
+// A point on the sculpted face (cx, cy in cube face coordinates), pushed forward by push metres.
+FVec3 FaceSurface(const BuildContext &context, const Float cx, const Float cy, const Float push)
+{
+    return MakeHeadPoint(context.metrics, context.sculpt, FVec3(cx, cy, 1.0f)).position +
+           FVec3(0.0f, 0.0f, push);
 }
 
 CubeSphereDescription HeadShell(const BodyMetrics &metrics, const FVec3 &scale, const ColorSlot slot)
@@ -144,22 +300,41 @@ void AddTorso(BuildContext &context)
 
     LimbDescription torso;
     torso.axis = LimbAxis::Y;
-    torso.sides = 8;
-    torso.angleOffset = PI / 8.0f;
+    torso.sides = TORSO_SIDES;
+    torso.angleOffset = PI / TORSO_SIDES;
     torso.capStart = true;
+    const Float front = PI * 0.5f;
+    const Float back = PI * 1.5f;
+    auto shape = [&torso](auto function)
+    { return ShapeSides(torso.sides, torso.angleOffset, function); };
+    // Buttocks, a slight belly, pectorals and shoulder blades, traps on the shoulder line.
+    const auto hips_shape = [&](const Float a) { return 1.0f + AngleBump(a, back, 0.9f, 0.12f); };
+    const auto waist_shape = [&](const Float a)
+    { return 0.97f + AngleBump(a, front, 0.7f, 0.05f) + AngleBump(a, back, 0.6f, 0.02f); };
+    const auto chest_shape = [&](const Float a)
+    {
+        return 1.0f + AngleBump(a, front - 0.55f, 0.6f, 0.07f) +
+               AngleBump(a, front + 0.55f, 0.6f, 0.07f) + AngleBump(a, back - 0.7f, 0.6f, 0.05f) +
+               AngleBump(a, back + 0.7f, 0.6f, 0.05f);
+    };
+    const auto shoulder_shape = [&](const Float a)
+    {
+        return 0.97f + AngleBump(a, 0.0f, 0.8f, 0.08f) + AngleBump(a, PI, 0.8f, 0.08f) +
+               AngleBump(a, back, 0.7f, 0.04f);
+    };
     torso.stations = {
         {FVec3(0.0f, m.crotchHeight, 0.0f), m.hipHalfWidth * 0.72f, m.chestHalfDepth * 0.75f,
          RigidSkin(JointId::HIPS)},
         {FVec3(0.0f, 0.92f * s, 0.0f), m.hipHalfWidth, m.chestHalfDepth * 0.95f,
-         RigidSkin(JointId::HIPS)},
+         RigidSkin(JointId::HIPS), shape(hips_shape)},
         {FVec3(0.0f, m.waistHeight, 0.0f), m.waistHalfWidth, m.chestHalfDepth * 0.9f,
-         BlendSkin(JointId::HIPS, JointId::SPINE, 0.5f)},
+         BlendSkin(JointId::HIPS, JointId::SPINE, 0.5f), shape(waist_shape)},
         {FVec3(0.0f, 1.12f * s, 0.01f * s), m.waistHalfWidth * 1.05f, m.chestHalfDepth * 0.95f,
          RigidSkin(JointId::SPINE)},
         {FVec3(0.0f, 1.24f * s, 0.01f * s), m.chestHalfWidth, m.chestHalfDepth,
-         RigidSkin(JointId::CHEST)},
+         RigidSkin(JointId::CHEST), shape(chest_shape)},
         {FVec3(0.0f, m.shoulderTopHeight, 0.0f), m.chestHalfWidth * 0.9f, m.chestHalfDepth * 0.8f,
-         RigidSkin(JointId::CHEST)},
+         RigidSkin(JointId::CHEST), shape(shoulder_shape)},
         {FVec3(0.0f, m.neckBaseHeight, 0.0f), m.neckRadius * 1.5f, m.neckRadius * 1.4f,
          BlendSkin(JointId::CHEST, JointId::NECK, 0.5f)},
     };
@@ -185,7 +360,7 @@ void AddTorso(BuildContext &context)
     {
         torso.slotOverride = [](size_t band, UInt32 side, ColorSlot slot)
         {
-            if (band >= 1 && band <= 4 && side == 1)
+            if (band >= 1 && band <= 4 && side == TORSO_SIDES / 4 - 1)
             {
                 return ColorSlot::TOP_SECONDARY;
             }
@@ -287,14 +462,25 @@ void AddArms(BuildContext &context)
         arm.axis = LimbAxis::X;
         arm.sides = 6;
         arm.angleOffset = PI / 6.0f;
+        // Ring angle 0 points up, PI / 2 to the front: deltoid on top, biceps and triceps.
+        auto arm_shape = [&arm](auto function)
+        { return ShapeSides(arm.sides, arm.angleOffset, function); };
+        const auto deltoid = [](const Float a) { return 1.0f + AngleBump(a, 0.0f, 1.2f, 0.1f); };
+        const auto biceps = [](const Float a)
+        {
+            return 1.0f + AngleBump(a, PI * 0.5f, 1.1f, 0.1f) +
+                   AngleBump(a, PI * 1.5f, 1.1f, 0.06f);
+        };
+        const auto forearm = [](const Float a) { return 1.0f + AngleBump(a, 0.0f, 1.2f, 0.08f); };
         arm.stations = {
             {FVec3(side * (m.chestHalfWidth - 0.05f * s), upper_position.y, 0.0f),
              m.upperArmRadius * 1.2f, m.upperArmRadius * 1.2f, BlendSkin(shoulder, upper, 0.3f)},
-            {upper_position, m.upperArmRadius * 1.1f, m.upperArmRadius * 1.1f, RigidSkin(upper)},
+            {upper_position, m.upperArmRadius * 1.1f, m.upperArmRadius * 1.1f, RigidSkin(upper),
+             arm_shape(deltoid)},
             {Lerp(upper_position, lower_position, 0.45f), m.upperArmRadius, m.upperArmRadius,
-             RigidSkin(upper)},
+             RigidSkin(upper), arm_shape(biceps)},
             {lower_position, m.lowerArmRadius * 1.05f, m.lowerArmRadius * 1.05f,
-             BlendSkin(upper, lower, 0.5f)},
+             BlendSkin(upper, lower, 0.5f), arm_shape(forearm)},
             {Lerp(lower_position, hand_position, 0.85f), m.lowerArmRadius * 0.85f,
              m.lowerArmRadius * 0.85f, RigidSkin(lower)},
             {hand_position, m.lowerArmRadius * 0.78f, m.lowerArmRadius * 0.78f,
@@ -384,16 +570,25 @@ void AddLegs(BuildContext &context)
         leg.axis = LimbAxis::Y;
         leg.sides = 6;
         leg.angleOffset = PI / 6.0f;
+        // Ring angle PI / 2 is the front: thigh muscle, kneecap and calf.
+        auto leg_shape = [&leg](auto function)
+        { return ShapeSides(leg.sides, leg.angleOffset, function); };
+        const auto thigh = [](const Float a)
+        { return 1.0f + AngleBump(a, PI * 0.5f, 1.2f, 0.07f); };
+        const auto knee = [](const Float a)
+        { return 1.0f + AngleBump(a, PI * 0.5f, 0.9f, 0.08f); };
+        const auto calf = [](const Float a)
+        { return 1.0f + AngleBump(a, PI * 1.5f, 1.3f, 0.16f); };
         leg.stations = {
             {upper_position + FVec3(0.0f, 0.03f * s, 0.0f), m.upperLegRadius * 1.08f,
              m.upperLegRadius * 1.08f, BlendSkin(JointId::HIPS, upper, 0.5f)},
             {upper_position, m.upperLegRadius * 1.05f, m.upperLegRadius * 1.05f, RigidSkin(upper)},
             {Lerp(upper_position, lower_position, 0.4f), m.upperLegRadius, m.upperLegRadius,
-             RigidSkin(upper)},
+             RigidSkin(upper), leg_shape(thigh)},
             {lower_position, m.lowerLegRadius * 1.05f, m.lowerLegRadius * 1.05f,
-             BlendSkin(upper, lower, 0.5f)},
-            {Lerp(lower_position, foot_position, 0.5f), m.lowerLegRadius, m.lowerLegRadius,
-             RigidSkin(lower)},
+             BlendSkin(upper, lower, 0.5f), leg_shape(knee)},
+            {Lerp(lower_position, foot_position, 0.4f), m.lowerLegRadius, m.lowerLegRadius,
+             RigidSkin(lower), leg_shape(calf)},
             {foot_position, m.lowerLegRadius * 0.72f, m.lowerLegRadius * 0.72f,
              BlendSkin(lower, foot, 0.3f)},
         };
@@ -457,6 +652,101 @@ void AddLegs(BuildContext &context)
     }
 }
 
+void AddSculptedHead(BuildContext &context)
+{
+    const auto &m = context.metrics;
+    const auto &sculpt = context.sculpt;
+    const SkinWeights skin = RigidSkin(JointId::HEAD);
+    const FVec2 skin_uv = GetSlotUV(ColorSlot::SKIN);
+
+    // One ring around the head per row: across the face on the cube's front, then down the
+    // right side, across the back and up the left side.
+    std::vector<FVec2> ring_xz;
+    for (Int32 i = static_cast<Int32>(HEAD_COLUMNS) - 1; i > 0; --i)
+    {
+        ring_xz.push_back(FVec2{-sculpt.columnCx[static_cast<size_t>(i)], 1.0f});
+    }
+    for (size_t i = 0; i < HEAD_COLUMNS; ++i)
+    {
+        ring_xz.push_back(FVec2{sculpt.columnCx[i], 1.0f});
+    }
+    const FVec2 around[] = {
+        {1.0f, 0.45f},  {1.0f, -0.35f},  {1.0f, -1.0f},  {0.5f, -1.0f}, {0.0f, -1.0f},
+        {-0.5f, -1.0f}, {-1.0f, -1.0f}, {-1.0f, -0.35f}, {-1.0f, 0.45f}
+    };
+    ring_xz.insert(ring_xz.end(), std::begin(around), std::end(around));
+    const size_t ring_size = ring_xz.size();
+
+    auto add_triangle = [&](const HeadPoint &a, const HeadPoint &b, const HeadPoint &c)
+    {
+        // Winding comes from the smooth base surface, so deep sculpting never flips a face.
+        FVec3 facing = math::GetCrossProduct(b.base - a.base, c.base - a.base);
+        const FVec3 centroid = (a.base + b.base + c.base) / 3.0f;
+        if (math::GetDotProduct(facing, centroid - m.headCenter) < 0.0f)
+        {
+            facing = -facing;
+        }
+        const Bool face_mapped = a.front && b.front && c.front;
+        SurfacePoint points[3];
+        const HeadPoint *sources[3] = {&a, &b, &c};
+        for (size_t i = 0; i < 3; ++i)
+        {
+            points[i].position = sources[i]->position;
+            points[i].uv = face_mapped ? sources[i]->faceUv : skin_uv;
+            points[i].skin = skin;
+        }
+        AddTriangleFacing(context.mesh, points[0], points[1], points[2], facing);
+    };
+    auto add_quad = [&](const HeadPoint &a, const HeadPoint &b, const HeadPoint &c,
+                        const HeadPoint &d)
+    {
+        // Mirror the diagonal on the left half so the faceted face is symmetric.
+        if (a.cube.x + b.cube.x + c.cube.x + d.cube.x < 0.0f)
+        {
+            add_triangle(a, b, d);
+            add_triangle(b, c, d);
+            return;
+        }
+        add_triangle(a, b, c);
+        add_triangle(a, c, d);
+    };
+
+    std::vector<std::vector<HeadPoint>> rings(HEAD_ROWS);
+    for (size_t row = 0; row < HEAD_ROWS; ++row)
+    {
+        for (const FVec2 &xz : ring_xz)
+        {
+            rings[row].push_back(MakeHeadPoint(m, sculpt, FVec3(xz.x, sculpt.rowCy[row], xz.y)));
+        }
+    }
+    for (size_t row = 0; row + 1 < HEAD_ROWS; ++row)
+    {
+        for (size_t k = 0; k < ring_size; ++k)
+        {
+            const size_t next = (k + 1) % ring_size;
+            add_quad(rings[row][k], rings[row][next], rings[row + 1][next], rings[row + 1][k]);
+        }
+    }
+
+    // Crown and underside: an inner ring and a fan on the cube's top and bottom faces.
+    for (const Float cap_y : {1.0f, -1.0f})
+    {
+        const auto &edge = cap_y > 0.0f ? rings.front() : rings.back();
+        std::vector<HeadPoint> inner;
+        for (const FVec2 &xz : ring_xz)
+        {
+            inner.push_back(MakeHeadPoint(m, sculpt, FVec3(xz.x * 0.5f, cap_y, xz.y * 0.5f)));
+        }
+        const HeadPoint center = MakeHeadPoint(m, sculpt, FVec3(0.0f, cap_y, 0.0f));
+        for (size_t k = 0; k < ring_size; ++k)
+        {
+            const size_t next = (k + 1) % ring_size;
+            add_quad(edge[k], edge[next], inner[next], inner[k]);
+            add_triangle(inner[k], inner[next], center);
+        }
+    }
+}
+
 void AddHead(BuildContext &context)
 {
     const auto &m = context.metrics;
@@ -473,9 +763,7 @@ void AddHead(BuildContext &context)
     neck.bandSlots = {ColorSlot::SKIN};
     AddTube(context.mesh, neck);
 
-    CubeSphereDescription head = HeadShell(m, FVec3(1.0f, 1.0f, 1.0f), ColorSlot::SKIN);
-    head.mapFrontFaceToFaceTexture = true;
-    AddCubeSphere(context.mesh, head);
+    AddSculptedHead(context);
 
     for (const Float side : {1.0f, -1.0f})
     {
@@ -666,11 +954,16 @@ void AddFacialHair(BuildContext &context)
     const Float s = m.scale * m.headScale;
     const SkinWeights head = RigidSkin(JointId::HEAD);
 
+    const auto &rows = context.sculpt.rowCy;
     const auto add_mustache = [&]()
     {
-        AddBox(
-            context.mesh, HeadSurface(m, FVec3(0.0f, -0.3f, 1.0f), 0.006f * s),
-            FVec3(0.04f * s, 0.01f * s, 0.01f * s), ColorSlot::HAIR, head
+        const Float y = rows[5] + (rows[6] - rows[5]) * 0.4f;
+        const FVec3 center = FaceSurface(context, 0.0f, y, 0.004f * s);
+        const FVec3 side = FaceSurface(context, 0.32f, y, 0.006f * s);
+        AddOrientedBox(
+            context.mesh, FVec3(center.x, center.y, (center.z + side.z) * 0.5f),
+            FVec3(0.04f * s, 0.0f, 0.0f), FVec3(0.0f, 0.01f * s, 0.0f),
+            FVec3(0.0f, 0.0f, (center.z - side.z) * 0.5f + 0.008f * s), ColorSlot::HAIR, head
         );
     };
 
@@ -684,7 +977,7 @@ void AddFacialHair(BuildContext &context)
     case FacialHairStyle::GOATEE:
         add_mustache();
         AddBox(
-            context.mesh, HeadSurface(m, FVec3(0.0f, -0.8f, 1.0f), 0.006f * s),
+            context.mesh, FaceSurface(context, 0.0f, rows[8], 0.006f * s),
             FVec3(0.025f * s, 0.03f * s, 0.014f * s), ColorSlot::HAIR, head
         );
         break;
@@ -967,7 +1260,16 @@ void AddGlasses(BuildContext &context, const Bool sun)
     for (UInt32 i = 0; i < 2; ++i)
     {
         const Float side = i == 0 ? 1.0f : -1.0f;
-        const FVec3 center = HeadSurface(m, FVec3(side * 0.42f, 0.1f, 1.0f), 0.014f * s);
+        const auto &sculpt = context.sculpt;
+        const Float eye_cx = side * sculpt.columnCx[2];
+        FVec3 center = FaceSurface(context, eye_cx, sculpt.rowCy[3], 0.0f);
+        // Rest the lenses in front of the brow ridge and the bridge of the nose.
+        const Float front = std::max(
+            {center.z, FaceSurface(context, eye_cx, sculpt.rowCy[2], 0.0f).z,
+             FaceSurface(context, 0.0f, sculpt.rowCy[3], 0.0f).z,
+             FaceSurface(context, side * sculpt.columnCx[1], sculpt.rowCy[3], 0.0f).z}
+        );
+        center.z = front + 0.01f * s;
         centers[i] = center;
         AddBox(context.mesh, center + FVec3(0.0f, half_height, 0.0f), FVec3(half_width + bar, bar, bar), frame, head);
         AddBox(context.mesh, center - FVec3(0.0f, half_height, 0.0f), FVec3(half_width + bar, bar, bar), frame, head);
@@ -1015,8 +1317,8 @@ void AddAccessories(BuildContext &context)
     if (config.accessories.belt && config.bottom != BottomStyle::SKIRT)
     {
         TubeDescription belt;
-        belt.sides = 8;
-        belt.angleOffset = PI / 8.0f;
+        belt.sides = TORSO_SIDES;
+        belt.angleOffset = PI / TORSO_SIDES;
         const Float y = m.waistHeight - 0.02f * s;
         belt.rings = {
             MakeRingY(FVec3(0.0f, y - 0.018f * s, 0.0f), m.hipHalfWidth * 1.03f,
@@ -1122,11 +1424,12 @@ void AddAccessories(BuildContext &context)
 }
 } // namespace
 
-GeneratedCharacter GenerateCharacter(const CharacterConfig &config)
+GeneratedCharacter GenerateCharacter(const CharacterConfig &config, const FaceShape &face)
 {
     GeneratedCharacter character;
     character.skeleton = CreateSkeleton(config);
-    BuildContext context{config, character.skeleton, character.skeleton.metrics, character.mesh};
+    BuildContext context{config,         character.skeleton, character.skeleton.metrics,
+                         character.mesh, face,               CreateHeadSculpt(face)};
 
     AddTorso(context);
     AddArms(context);

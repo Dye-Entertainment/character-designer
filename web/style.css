@@ -93,6 +93,9 @@ button { cursor: pointer; }
 .icon-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .icon-button svg .fill { fill: currentColor; stroke: none; }
 .icon-button.ghost { background: transparent; border-color: transparent; color: var(--text); }
+.icon-button.retro-toggle { width: auto; padding: 0 10px; font: 700 12px/1 system-ui, sans-serif; letter-spacing: 0.04em; }
+.icon-button.retro-toggle[aria-pressed="true"] { background: #1a1f2e; color: #fff; border-color: #1a1f2e; }
+#canvas.retro { image-rendering: pixelated; }
 .icon-button.ghost:hover { background: var(--panel-2); }
 
 .view-hint {

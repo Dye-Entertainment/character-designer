@@ -1,6 +1,7 @@
 #include "designer_app.h"
 #include "character_config_utils.h"
 #include "character_generator.h"
+#include "face_scan.h"
 #include "glb_writer.h"
 #include "mesh_builder_utils.h"
 #include "texture_atlas_utils.h"
@@ -19,6 +20,7 @@
 #include "compiled/warning_off.h"
 #include <glad/glad.h>
 #include <cmath>
+#include <cstdio>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
@@ -126,7 +128,7 @@ Bool DesignerApp::DerrivedInitialize()
     TextureAtlas atlas = BuildTextureAtlas(config, nullptr);
     atlasTextureId = graphics::Renderer::GetInstance()->SetupTexture(
         atlas.rgba.data(), IVec2{atlas.width, atlas.height}, graphics::TextureFormat::RGBA8,
-        graphics::FilterMode::Linear, graphics::WrapMode::Clamp
+        graphics::FilterMode::Nearest, graphics::WrapMode::Clamp
     );
     atlasTexture = asset_manager->AddAsset<resource::Texture>(
         resource::AssetPath("character_atlas"),
@@ -134,6 +136,7 @@ Bool DesignerApp::DerrivedInitialize()
     );
     characterMaterial->Set("uAtlas", atlasTexture);
     characterMaterial->Set("uLightDirection", FVec3(-0.45f, -0.8f, -0.55f));
+    SetRetro(retro);
 
     CreateEnvironment();
     RebuildCharacter();
@@ -177,9 +180,14 @@ void DesignerApp::CreateEnvironment()
     groundMaterial->Set("uGroundColor", FVec3(0.78f, 0.8f, 0.86f));
 }
 
+FaceShape DesignerApp::GetActiveFaceShape() const
+{
+    return config.usePhotoFace && facePhoto.width > 0 ? photoFaceShape : FaceShape{};
+}
+
 void DesignerApp::RebuildCharacter()
 {
-    const GeneratedCharacter character = GenerateCharacter(config);
+    const GeneratedCharacter character = GenerateCharacter(config, GetActiveFaceShape());
     const std::vector<Float> vertices = GetInterleavedRenderVertices(character.mesh);
     const auto &indices = character.mesh.indices;
     triangleCount = ::GetTriangleCount(character.mesh);
@@ -233,8 +241,10 @@ void DesignerApp::UpdateCamera()
 void DesignerApp::RenderScene()
 {
     UpdateCamera();
-    glViewport(0, 0, viewportWidth, viewportHeight);
     auto *renderer = graphics::Renderer::GetInstance();
+    // The canvas drawable size comes from JS (smaller in PS1 mode) and can differ from the size
+    // SDL reports for the window; the renderer restores this viewport whenever it binds the screen.
+    renderer->OnWindowResize(IVec2{viewportWidth, viewportHeight});
     const graphics::Transform identity = graphics::Transform::GetIdentity();
     renderer->SubmitOpaqueMesh(backgroundMesh, backgroundMaterial.get(), identity);
     renderer->SubmitOpaqueMesh(groundMesh, groundMaterial.get(), identity);
@@ -281,15 +291,18 @@ void DesignerApp::SetFacePhoto(const UInt8 *rgba, const Int32 width, const Int32
     facePhoto.width = width;
     facePhoto.height = height;
     facePhoto.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
+    photoFaceShape = ScanFacePhoto(facePhoto);
+    ClipPhotoToFace(facePhoto, photoFaceShape);
     config.usePhotoFace = true;
-    UploadAtlas(BuildTextureAtlas(config, &facePhoto));
+    RebuildCharacter();
 }
 
 void DesignerApp::ClearFacePhoto()
 {
     facePhoto = FacePhoto{};
+    photoFaceShape = FaceShape{};
     config.usePhotoFace = false;
-    UploadAtlas(BuildTextureAtlas(config, nullptr));
+    RebuildCharacter();
 }
 
 void DesignerApp::SetCamera(const OrbitCamera &camera)
@@ -301,11 +314,25 @@ void DesignerApp::Resize(const Int32 width, const Int32 height)
 {
     viewportWidth = std::max(width, 1);
     viewportHeight = std::max(height, 1);
+    characterMaterial->Set(
+        "uSnapResolution",
+        FVec2{static_cast<Float>(viewportWidth), static_cast<Float>(viewportHeight)}
+    );
+}
+
+void DesignerApp::SetRetro(const Bool enabled)
+{
+    retro = enabled;
+    characterMaterial->Set("uRetro", retro ? 1.0f : 0.0f);
+    characterMaterial->Set(
+        "uSnapResolution",
+        FVec2{static_cast<Float>(viewportWidth), static_cast<Float>(viewportHeight)}
+    );
 }
 
 UInt32 DesignerApp::ExportGlb()
 {
-    const GeneratedCharacter character = GenerateCharacter(config);
+    const GeneratedCharacter character = GenerateCharacter(config, GetActiveFaceShape());
     const std::vector<UInt8> png = EncodeAtlasPng(BuildTextureAtlas(config, &facePhoto));
     exportBuffer = WriteCharacterGlb(character, png, SerializeCharacterConfig(config));
     return static_cast<UInt32>(exportBuffer.size());
@@ -325,6 +352,23 @@ const UInt8 *DesignerApp::GetExportData() const
 UInt32 DesignerApp::GetTriangleCount() const
 {
     return triangleCount;
+}
+
+std::string DesignerApp::GetFaceShapeJson() const
+{
+    const FaceShape shape = GetActiveFaceShape();
+    char buffer[512];
+    std::snprintf(
+        buffer, sizeof(buffer),
+        "{\"browV\":%.3f,\"eyeV\":%.3f,\"eyeHalfSpacing\":%.3f,\"noseV\":%.3f,"
+        "\"noseHalfWidth\":%.3f,\"noseDepth\":%.3f,\"mouthV\":%.3f,\"mouthHalfWidth\":%.3f,"
+        "\"chinV\":%.3f,\"foreheadWidth\":%.3f,\"cheekWidth\":%.3f,\"jawWidth\":%.3f,"
+        "\"chinWidth\":%.3f,\"chinDepth\":%.3f}",
+        shape.browV, shape.eyeV, shape.eyeHalfSpacing, shape.noseV, shape.noseHalfWidth,
+        shape.noseDepth, shape.mouthV, shape.mouthHalfWidth, shape.chinV, shape.foreheadWidth,
+        shape.cheekWidth, shape.jawWidth, shape.chinWidth, shape.chinDepth
+    );
+    return buffer;
 }
 
 std::string DesignerApp::GetConfigJson() const

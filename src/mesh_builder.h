@@ -63,6 +63,8 @@ struct TubeRing
     FVec3 axisU{1.0f, 0.0f, 0.0f};
     FVec3 axisV{0.0f, 0.0f, 1.0f};
     SkinWeights skin;
+    // Optional radius multiplier per side (index matches the side), for muscle and bone shapes.
+    std::vector<Float> sideScale;
 };
 
 struct TubeDescription

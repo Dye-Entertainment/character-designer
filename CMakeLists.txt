@@ -3,8 +3,8 @@ cmake_minimum_required(VERSION 3.28)
 set(EVOGINE_DIR "${CMAKE_CURRENT_LIST_DIR}/../evogine" CACHE PATH "Path to the evogine checkout")
 get_filename_component(EVOGINE_DIR "${EVOGINE_DIR}" ABSOLUTE)
 
-include(${EVOGINE_DIR}/src/evogine.cmake)
-include(${EVOGINE_DIR}/src/cmake.cmake)
+include(${EVOGINE_DIR}/src/cmake/evogine.cmake)
+include(${EVOGINE_DIR}/src/cmake/cmake.cmake)
 
 set(APPLICATION_TARGET character-designer)
 project(character-designer CXX C)
