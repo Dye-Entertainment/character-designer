@@ -1,16 +1,17 @@
 import { FaceCapture, decodeFaceDataUrl } from './face-capture.js';
 
-const STORAGE_CONFIG = 'character-designer.config.v1';
+// v2: the base character model (CHAR-2) has new default colours and styles.
+const STORAGE_CONFIG = 'character-designer.config.v2';
 const STORAGE_FACE = 'character-designer.face.v1';
 const STORAGE_RETRO = 'character-designer.retro.v1';
 // Height in pixels of the low resolution PS1 style render, scaled up with nearest filtering.
 const RETRO_HEIGHT = 300;
 const $ = (id) => document.getElementById(id);
 
-const SKIN = ['#ffe0c4', '#f3c9a1', '#e0ac87', '#c68e5f', '#a26a42', '#7a4a2c', '#4f2f1c', '#9fd6a4', '#a9c4ff'];
-const HAIR = ['#1f1611', '#46291a', '#7a4a28', '#b07a42', '#e3c174', '#f2ebdc', '#9a9aa2', '#b23a2e', '#d75fa8', '#4c7fe0', '#3cb39a'];
-const EYES = ['#3f6ea0', '#4f7a3a', '#6b4423', '#2a2421', '#7f93a4', '#8a5cc2', '#c9a227'];
-const CLOTH = ['#e5484d', '#f08c2e', '#f2c94c', '#3fbf6f', '#1fa7a0', '#3f8cff', '#2f3f8f', '#8f5bd8', '#f472b6', '#f4f4f2', '#9aa0ab', '#4a5160', '#1e2028', '#8b5a3c'];
+const SKIN = ['#ffe0c4', '#f3c9a1', '#e0ac87', '#c68e5f', '#9c6549', '#7a4a2c', '#4f2f1c', '#9fd6a4', '#a9c4ff'];
+const HAIR = ['#261c17', '#1f1611', '#46291a', '#7a4a28', '#b07a42', '#e3c174', '#f2ebdc', '#9a9aa2', '#b23a2e', '#d75fa8', '#4c7fe0', '#3cb39a'];
+const EYES = ['#5c4634', '#3f6ea0', '#4f7a3a', '#6b4423', '#2a2421', '#7f93a4', '#8a5cc2', '#c9a227'];
+const CLOTH = ['#a11d25', '#1f1d1f', '#573a35', '#e5484d', '#f08c2e', '#f2c94c', '#3fbf6f', '#1fa7a0', '#3f8cff', '#2f3f8f', '#8f5bd8', '#f472b6', '#f4f4f2', '#9aa0ab', '#4a5160', '#1e2028', '#8b5a3c'];
 
 const DEFAULT_CONFIG = {
     height: 1.0,
@@ -18,19 +19,18 @@ const DEFAULT_CONFIG = {
     headSize: 1.0,
     hair: 'short',
     facialHair: 'none',
-    face: 'happy',
     top: 'tshirt',
     bottom: 'pants',
-    shoes: 'sneakers',
+    shoes: 'shoes',
     hat: 'none',
     accessories: { glasses: false, sunglasses: false, backpack: false, scarf: false, cape: false, belt: false, watch: false },
-    skinColor: '#e0ac87',
-    hairColor: '#46291a',
-    eyeColor: '#3f6ea0',
-    topColor: '#3f8cff',
-    topSecondaryColor: '#f4f4f2',
-    bottomColor: '#2f3f8f',
-    shoeColor: '#e5484d',
+    skinColor: '#9c6549',
+    hairColor: '#261c17',
+    eyeColor: '#5c4634',
+    topColor: '#a11d25',
+    topSecondaryColor: '#b4b0b1',
+    bottomColor: '#1f1d1f',
+    shoeColor: '#573a35',
     hatColor: '#e5484d',
     hatSecondaryColor: '#f4f4f2',
     accessoryColor: '#1e2028',
@@ -71,12 +71,11 @@ const TABS = [
 ];
 
 const OPTIONS = {
-    face: [['happy', 'Happy'], ['neutral', 'Neutral'], ['grin', 'Grin'], ['surprised', 'Surprised'], ['sleepy', 'Sleepy']],
     facialHair: [['none', 'None'], ['mustache', 'Mustache'], ['goatee', 'Goatee'], ['beard', 'Beard']],
     hair: [['bald', 'Bald'], ['buzz', 'Buzz'], ['short', 'Short'], ['spiky', 'Spiky'], ['bob', 'Bob'], ['long', 'Long'], ['ponytail', 'Ponytail'], ['mohawk', 'Mohawk'], ['afro', 'Afro']],
-    top: [['none', 'None'], ['tshirt', 'T-shirt'], ['longsleeve', 'Long sleeve'], ['tanktop', 'Tank top'], ['hoodie', 'Hoodie'], ['jacket', 'Jacket']],
+    top: [['none', 'None'], ['tshirt', 'Polo shirt'], ['longsleeve', 'Long sleeve'], ['tanktop', 'Tank top'], ['hoodie', 'Hoodie'], ['jacket', 'Jacket']],
     bottom: [['pants', 'Pants'], ['shorts', 'Shorts'], ['skirt', 'Skirt'], ['underwear', 'Underwear']],
-    shoes: [['sneakers', 'Sneakers'], ['boots', 'Boots'], ['barefoot', 'Barefoot']],
+    shoes: [['shoes', 'Shoes'], ['sneakers', 'Sneakers'], ['boots', 'Boots'], ['barefoot', 'Barefoot']],
     hat: [['none', 'None'], ['cap', 'Cap'], ['beanie', 'Beanie'], ['tophat', 'Top hat'], ['cowboy', 'Cowboy'], ['wizard', 'Wizard'], ['crown', 'Crown'], ['viking', 'Viking'], ['party', 'Party']],
     accessories: [['glasses', 'Glasses'], ['sunglasses', 'Sunglasses'], ['backpack', 'Backpack'], ['scarf', 'Scarf'], ['cape', 'Cape'], ['belt', 'Belt'], ['watch', 'Watch']],
 };
@@ -85,7 +84,7 @@ const VIEW_PRESETS = {
     front: { yaw: 0.3, pitch: 0.1, distance: null, focus: 0.5 },
     side: { yaw: Math.PI / 2, pitch: 0.08, distance: null, focus: 0.5 },
     back: { yaw: Math.PI, pitch: 0.1, distance: null, focus: 0.5 },
-    face: { yaw: 0.0, pitch: 0.04, distance: 1.45, focus: 0.88 },
+    face: { yaw: 0.0, pitch: 0.04, distance: 1.25, focus: 0.92 },
 };
 const HALF_FOV_TAN = Math.tan(Math.PI / 12);
 const MIN_DISTANCE = 0.7;
@@ -280,7 +279,7 @@ function faceCard() {
     return el('div', { class: 'face-card' }, [
         thumb,
         el('div', {}, [
-            el('p', { text: config.usePhotoFace ? 'Your photo was scanned: the head takes the shape of your brow, eyes, nose, mouth and jaw, and only your face is put on it as a pixelated texture.' : 'Take a picture with your camera (or upload one) and put your face on the character.' }),
+            el('p', { text: config.usePhotoFace ? 'Your photo is on the face: your eyes, mouth and chin are lined up with the model\'s, its colors are matched to the skin, and the face takes the width of your forehead, cheeks and jaw.' : 'Take a picture with your camera (or upload one) and put your face on the character.' }),
             buttons,
         ]),
     ]);
@@ -304,10 +303,9 @@ function renderTab() {
     case 'face':
         body.append(
             section('Photo face', faceCard()),
-            section('Expression', optionGroup('face', OPTIONS.face)),
             section('Eye color', swatchGroup('eyeColor', EYES)),
             section('Facial hair', optionGroup('facialHair', OPTIONS.facialHair)),
-            el('p', { class: 'info', text: 'Facial hair uses the hair color.' }),
+            el('p', { class: 'info', text: 'Facial hair uses the hair color. The eye color is not used with a photo face.' }),
         );
         break;
     case 'hair':
@@ -320,7 +318,7 @@ function renderTab() {
         body.append(
             section('Style', optionGroup('top', OPTIONS.top)),
             section('Color', swatchGroup('topColor', CLOTH)),
-            section('Trim / shirt underneath', swatchGroup('topSecondaryColor', CLOTH)),
+            section('Buttons / pocket / shirt underneath', swatchGroup('topSecondaryColor', CLOTH)),
         );
         break;
     case 'bottom':
@@ -356,7 +354,7 @@ function renderTab() {
             'The <code>.glb</code> is a single skinned mesh in T-pose (Y-up, meters, facing +Z) with a 21-joint humanoid skeleton ' +
             '(<code>Hips</code>, <code>Spine</code>, <code>Chest</code>, <code>Neck</code>, <code>Head</code>, <code>Left/RightShoulder</code>, ' +
             '<code>UpperArm</code>, <code>LowerArm</code>, <code>Hand</code>, <code>UpperLeg</code>, <code>LowerLeg</code>, <code>Foot</code>, <code>Toes</code>) ' +
-            'and one 512×512 texture atlas. It imports into Unity (set the rig to Humanoid), Godot, Unreal and Blender.';
+            'and one 1024×512 texture atlas. It imports into Unity (set the rig to Humanoid), Godot, Unreal and Blender.';
         break;
     }
     }
@@ -397,10 +395,9 @@ function randomize() {
     config.headSize = +(0.9 + Math.random() * 0.25).toFixed(2);
     config.hair = pick(values('hair'));
     config.facialHair = Math.random() < 0.25 ? pick(['mustache', 'goatee', 'beard']) : 'none';
-    config.face = pick(values('face'));
     config.top = pick(['tshirt', 'tshirt', 'longsleeve', 'tanktop', 'hoodie', 'jacket']);
     config.bottom = pick(['pants', 'pants', 'shorts', 'skirt']);
-    config.shoes = pick(['sneakers', 'sneakers', 'boots', 'barefoot']);
+    config.shoes = pick(['shoes', 'sneakers', 'sneakers', 'boots', 'barefoot']);
     config.hat = Math.random() < 0.45 ? 'none' : pick(values('hat').slice(1));
     for (const [key] of OPTIONS.accessories) config.accessories[key] = Math.random() < 0.18;
     if (config.accessories.glasses && config.accessories.sunglasses) config.accessories.glasses = false;

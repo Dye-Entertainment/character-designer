@@ -42,6 +42,8 @@ struct Joint
     FVec3 worldPosition{0.0f, 0.0f, 0.0f};
 };
 
+// Sizes of the built body (after height, build and head size), measured on the deformed base
+// mesh. Hair, hats and accessories are placed with these.
 struct BodyMetrics
 {
     Float scale = 1.0f;
@@ -52,12 +54,12 @@ struct BodyMetrics
     Float neckRadius = 0.0f;
     Float chestHalfWidth = 0.0f;
     Float chestHalfDepth = 0.0f;
+    Float chestCenterZ = 0.0f;
     Float waistHalfWidth = 0.0f;
     Float hipHalfWidth = 0.0f;
-    Float upperArmRadius = 0.0f;
-    Float lowerArmRadius = 0.0f;
-    Float upperLegRadius = 0.0f;
-    Float lowerLegRadius = 0.0f;
+    Float hipHalfDepth = 0.0f;
+    Float hipCenterZ = 0.0f;
+    Float wristRadius = 0.0f;
     Float crotchHeight = 0.0f;
     Float waistHeight = 0.0f;
     Float shoulderTopHeight = 0.0f;

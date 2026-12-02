@@ -93,5 +93,4 @@ struct CubeSphereDescription
     SkinWeights skin;
     std::function<Bool(const FVec3 &cube_point)> include;
     std::function<SkinWeights(const FVec3 &position)> skinAt;
-    Bool mapFrontFaceToFaceTexture = false;
 };
