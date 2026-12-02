@@ -1,15 +1,16 @@
 #pragma once
 #include "platform/types.h"
 
-// Face structure in face texture space: u runs left to right and v top to bottom over the
-// face region of the atlas, both 0..1. The head mesh puts its brow, eye, nose, mouth and chin
-// rows and its eye and nose columns on these landmarks, so a drawn or photographed face lines up
-// with the sculpted geometry. Widths are multipliers on the base skull width at that height.
+// Face structure of a face photo, in photo space: u runs left to right and v top to bottom,
+// both 0..1 (see ScanFacePhoto). The photo is put on the base character's face texture by its
+// eye, mouth and chin landmarks and its eye spacing, and the head mesh is widened or narrowed
+// by the forehead, cheek, jaw and chin widths (relative to these defaults). The defaults are a
+// typical face filling the capture guide; they are used when a feature cannot be found.
 struct FaceShape
 {
     Float browV = 0.34f;
     Float eyeV = 0.45f;
-    Float eyeHalfSpacing = 0.21f;
+    Float eyeHalfSpacing = 0.18f;
     Float noseV = 0.57f;
     Float noseHalfWidth = 0.065f;
     Float noseDepth = 1.0f;

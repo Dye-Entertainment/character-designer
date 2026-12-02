@@ -15,14 +15,11 @@ constexpr std::array<std::string_view, 9> HAIR_NAMES{
     "bald", "buzz", "short", "spiky", "bob", "long", "ponytail", "mohawk", "afro"
 };
 constexpr std::array<std::string_view, 4> FACIAL_HAIR_NAMES{"none", "mustache", "goatee", "beard"};
-constexpr std::array<std::string_view, 5> FACE_NAMES{
-    "happy", "neutral", "grin", "surprised", "sleepy"
-};
 constexpr std::array<std::string_view, 6> TOP_NAMES{
     "none", "tshirt", "longsleeve", "tanktop", "hoodie", "jacket"
 };
 constexpr std::array<std::string_view, 4> BOTTOM_NAMES{"underwear", "pants", "shorts", "skirt"};
-constexpr std::array<std::string_view, 3> SHOE_NAMES{"barefoot", "sneakers", "boots"};
+constexpr std::array<std::string_view, 4> SHOE_NAMES{"barefoot", "sneakers", "boots", "shoes"};
 constexpr std::array<std::string_view, 9> HAT_NAMES{
     "none", "cap", "beanie", "tophat", "cowboy", "wizard", "crown", "viking", "party"
 };
@@ -117,7 +114,6 @@ Bool ParseCharacterConfig(const std::string &json_text, CharacterConfig &config)
 
     ReadEnum(json, "hair", HAIR_NAMES, config.hair);
     ReadEnum(json, "facialHair", FACIAL_HAIR_NAMES, config.facialHair);
-    ReadEnum(json, "face", FACE_NAMES, config.face);
     ReadEnum(json, "top", TOP_NAMES, config.top);
     ReadEnum(json, "bottom", BOTTOM_NAMES, config.bottom);
     ReadEnum(json, "shoes", SHOE_NAMES, config.shoes);
@@ -158,7 +154,6 @@ std::string SerializeCharacterConfig(const CharacterConfig &config)
     json["headSize"] = config.headSize;
     json["hair"] = EnumName(HAIR_NAMES, config.hair);
     json["facialHair"] = EnumName(FACIAL_HAIR_NAMES, config.facialHair);
-    json["face"] = EnumName(FACE_NAMES, config.face);
     json["top"] = EnumName(TOP_NAMES, config.top);
     json["bottom"] = EnumName(BOTTOM_NAMES, config.bottom);
     json["shoes"] = EnumName(SHOE_NAMES, config.shoes);

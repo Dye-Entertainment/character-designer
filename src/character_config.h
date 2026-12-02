@@ -22,15 +22,6 @@ enum class FacialHairStyle : UInt8
     BEARD
 };
 
-enum class FaceStyle : UInt8
-{
-    HAPPY,
-    NEUTRAL,
-    GRIN,
-    SURPRISED,
-    SLEEPY
-};
-
 enum class TopStyle : UInt8
 {
     NONE,
@@ -53,7 +44,8 @@ enum class ShoeStyle : UInt8
 {
     BAREFOOT,
     SNEAKERS,
-    BOOTS
+    BOOTS,
+    SHOES
 };
 
 enum class HatStyle : UInt8
@@ -95,20 +87,20 @@ struct CharacterConfig
 
     HairStyle hair = HairStyle::SHORT;
     FacialHairStyle facialHair = FacialHairStyle::NONE;
-    FaceStyle face = FaceStyle::HAPPY;
     TopStyle top = TopStyle::TSHIRT;
     BottomStyle bottom = BottomStyle::PANTS;
-    ShoeStyle shoes = ShoeStyle::SNEAKERS;
+    ShoeStyle shoes = ShoeStyle::SHOES;
     HatStyle hat = HatStyle::NONE;
     AccessoryFlags accessories;
 
-    ColorRGB skinColor{224, 172, 135};
-    ColorRGB hairColor{70, 45, 30};
-    ColorRGB eyeColor{70, 110, 160};
-    ColorRGB topColor{60, 120, 200};
-    ColorRGB topSecondaryColor{240, 240, 240};
-    ColorRGB bottomColor{50, 55, 70};
-    ColorRGB shoeColor{220, 60, 60};
+    // The defaults are the base character's own colours (its texture is shown unchanged).
+    ColorRGB skinColor{156, 101, 73};
+    ColorRGB hairColor{38, 28, 23};
+    ColorRGB eyeColor{92, 70, 52};
+    ColorRGB topColor{161, 29, 37};
+    ColorRGB topSecondaryColor{180, 176, 177};
+    ColorRGB bottomColor{31, 29, 31};
+    ColorRGB shoeColor{87, 58, 53};
     ColorRGB hatColor{200, 50, 50};
     ColorRGB hatSecondaryColor{250, 250, 250};
     ColorRGB accessoryColor{40, 40, 45};

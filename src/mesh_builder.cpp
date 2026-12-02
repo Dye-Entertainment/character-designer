@@ -128,15 +128,14 @@ FVec2 GetSlotUV(const ColorSlot slot)
     const Float x = static_cast<Float>(PALETTE_ORIGIN_X + column * PALETTE_CELL_SIZE) +
                     PALETTE_CELL_SIZE * 0.5f;
     const Float y = static_cast<Float>(row * PALETTE_CELL_SIZE) + PALETTE_CELL_SIZE * 0.5f;
-    return FVec2{x / ATLAS_SIZE, y / ATLAS_SIZE};
+    return FVec2{x / ATLAS_WIDTH, y / ATLAS_HEIGHT};
 }
 
-FVec2 GetFaceUV(const Float u, const Float v)
+FVec2 GetBaseUV(const FVec2 &uv)
 {
-    const Float usable = static_cast<Float>(FACE_REGION_SIZE - FACE_REGION_INSET * 2);
-    const Float x = FACE_REGION_INSET + std::clamp(u, 0.0f, 1.0f) * usable;
-    const Float y = FACE_REGION_INSET + std::clamp(v, 0.0f, 1.0f) * usable;
-    return FVec2{x / ATLAS_SIZE, y / ATLAS_SIZE};
+    const Float size = static_cast<Float>(BASE_REGION_SIZE);
+    return FVec2{std::clamp(uv.x, 0.0f, 1.0f) * size / ATLAS_WIDTH,
+                 std::clamp(uv.y, 0.0f, 1.0f) * size / ATLAS_HEIGHT};
 }
 
 void AddTriangleFacing(
@@ -262,7 +261,6 @@ void AddCubeSphere(MeshBuilder &builder, const CubeSphereDescription &descriptio
         FVec3 tangent_u;
         FVec3 tangent_v;
         GetCubeFaceTangents(face, tangent_u, tangent_v);
-        const Bool face_mapped = description.mapFrontFaceToFaceTexture && face == 4;
 
         for (UInt32 i = 0; i < n; ++i)
         {
@@ -288,12 +286,7 @@ void AddCubeSphere(MeshBuilder &builder, const CubeSphereDescription &descriptio
                 for (UInt32 c = 0; c < 4; ++c)
                 {
                     points[c].position = to_world(corners[c]);
-                    points[c].uv = face_mapped
-                                       ? GetFaceUV(
-                                             (corners[c].x + 1.0f) * 0.5f,
-                                             (1.0f - corners[c].y) * 0.5f
-                                         )
-                                       : slot_uv;
+                    points[c].uv = slot_uv;
                     points[c].skin = description.skinAt ? description.skinAt(points[c].position)
                                                         : description.skin;
                 }

@@ -6,7 +6,8 @@ SkinWeights RigidSkin(const JointId joint);
 SkinWeights BlendSkin(const JointId from, const JointId to, const Float to_weight);
 
 FVec2 GetSlotUV(const ColorSlot slot);
-FVec2 GetFaceUV(const Float u, const Float v);
+// Atlas coordinates of a base texture coordinate (0..1, v down).
+FVec2 GetBaseUV(const FVec2 &uv);
 
 void AddTriangleFacing(
     MeshBuilder &builder, SurfacePoint a, SurfacePoint b, SurfacePoint c, const FVec3 &facing

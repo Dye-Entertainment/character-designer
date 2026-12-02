@@ -5,14 +5,16 @@
 #include <vector>
 #include "compiled/warning_on.h"
 
-constexpr Int32 ATLAS_SIZE = 512;
-constexpr Int32 FACE_REGION_SIZE = 256;
-constexpr Int32 FACE_REGION_INSET = 2;
-constexpr Int32 PALETTE_ORIGIN_X = 256;
+// Atlas layout: the base character's texture, scaled up to BASE_REGION_SIZE (so a photo face
+// gets twice the base texture's resolution), and to its right a palette of flat colours for the
+// generated hair, hats and accessories.
+constexpr Int32 ATLAS_WIDTH = 1024;
+constexpr Int32 ATLAS_HEIGHT = 512;
+constexpr Int32 BASE_REGION_SIZE = 512;
+constexpr Int32 PALETTE_ORIGIN_X = 512;
 constexpr Int32 PALETTE_CELL_SIZE = 32;
 constexpr Int32 PALETTE_COLUMNS = 8;
-// PS1 style face texture: blocks of FACE_PIXEL_SIZE atlas pixels (a 64 x 64 face) in 15 bit colour.
-constexpr Int32 FACE_PIXEL_SIZE = 4;
+// PS1 style colour depth: 5 bits per channel, with ordered dithering.
 constexpr Int32 COLOR_LEVELS = 31;
 
 struct FacePhoto
@@ -25,6 +27,6 @@ struct FacePhoto
 struct TextureAtlas
 {
     std::vector<UInt8> rgba;
-    Int32 width = ATLAS_SIZE;
-    Int32 height = ATLAS_SIZE;
+    Int32 width = ATLAS_WIDTH;
+    Int32 height = ATLAS_HEIGHT;
 };

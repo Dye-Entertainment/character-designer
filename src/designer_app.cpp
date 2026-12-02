@@ -125,7 +125,7 @@ Bool DesignerApp::DerrivedInitialize()
     backgroundMaterial = std::make_unique<resource::Material>(background_shader);
     groundMaterial = std::make_unique<resource::Material>(ground_shader);
 
-    TextureAtlas atlas = BuildTextureAtlas(config, nullptr);
+    TextureAtlas atlas = BuildTextureAtlas(config, nullptr, FaceShape{});
     atlasTextureId = graphics::Renderer::GetInstance()->SetupTexture(
         atlas.rgba.data(), IVec2{atlas.width, atlas.height}, graphics::TextureFormat::RGBA8,
         graphics::FilterMode::Nearest, graphics::WrapMode::Clamp
@@ -210,7 +210,7 @@ void DesignerApp::RebuildCharacter()
         );
     }
 
-    UploadAtlas(BuildTextureAtlas(config, &facePhoto));
+    UploadAtlas(BuildTextureAtlas(config, &facePhoto, GetActiveFaceShape()));
 }
 
 void DesignerApp::UploadAtlas(const TextureAtlas &atlas)
@@ -333,14 +333,15 @@ void DesignerApp::SetRetro(const Bool enabled)
 UInt32 DesignerApp::ExportGlb()
 {
     const GeneratedCharacter character = GenerateCharacter(config, GetActiveFaceShape());
-    const std::vector<UInt8> png = EncodeAtlasPng(BuildTextureAtlas(config, &facePhoto));
+    const std::vector<UInt8> png =
+        EncodeAtlasPng(BuildTextureAtlas(config, &facePhoto, GetActiveFaceShape()));
     exportBuffer = WriteCharacterGlb(character, png, SerializeCharacterConfig(config));
     return static_cast<UInt32>(exportBuffer.size());
 }
 
 UInt32 DesignerApp::ExportAtlasPng()
 {
-    exportBuffer = EncodeAtlasPng(BuildTextureAtlas(config, &facePhoto));
+    exportBuffer = EncodeAtlasPng(BuildTextureAtlas(config, &facePhoto, GetActiveFaceShape()));
     return static_cast<UInt32>(exportBuffer.size());
 }
 
