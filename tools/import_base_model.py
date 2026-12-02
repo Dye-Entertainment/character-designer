@@ -370,7 +370,8 @@ def classify(part, color, position, texel):
         # Texture space zones of the face (eyes, brows, nostrils, lips) and of the ears.
         lm = FACE_LANDMARKS_TEXELS
         face = lm["left"] <= texel[0] <= lm["right"] and lm["browY"] - 4 <= texel[1] <= lm["chinY"] + 3
-        ear = 212 <= texel[0] <= 232 and 42 <= texel[1] <= 62
+        # The ear itself (its dark folds are detail); the dark hair around it is hair.
+        ear = ((texel[0] - 222) / 6.5) ** 2 + ((texel[1] - 54) / 7.5) ** 2 <= 1.0
         if face or ear:
             return REGION_DETAIL if brightest < 75 else REGION_SKIN
         if skin and brightest > 95:

@@ -202,7 +202,7 @@ class PhotoScanner final
 
     // Average half width (in u) of the skin region around v, scanning outward from u = 0.5 +-
     // start_offset until a run of non skin pixels. Returns a negative value if nothing was found.
-    Float SkinHalfWidth(const Float v, const Float start_offset) const
+    Float SkinHalfWidth(const Float v, const Float start_offset, const Float center_u = 0.5f) const
     {
         Float total = 0.0f;
         Int32 rows = 0;
@@ -212,7 +212,7 @@ class PhotoScanner final
             for (Int32 side = 0; side < 2; ++side)
             {
                 const Int32 direction = side == 0 ? 1 : -1;
-                Int32 x = ToX(0.5f + direction * start_offset);
+                Int32 x = ToX(center_u + direction * start_offset);
                 if (!IsSkin(x, y))
                 {
                     break;
@@ -231,7 +231,7 @@ class PhotoScanner final
                         ++misses;
                     }
                 }
-                extents[side] = std::fabs(ToU(last_skin) - 0.5f);
+                extents[side] = std::fabs(ToU(last_skin) - center_u);
             }
             if (extents[0] > 0.0f && extents[1] > 0.0f)
             {
@@ -308,21 +308,61 @@ Float GuideHalfWidth(const Float v)
     const Float t = (v - GUIDE_CENTER_V) / GUIDE_RADIUS_V;
     return GUIDE_RADIUS_U * std::sqrt(std::max(0.05f, 1.0f - t * t));
 }
-} // namespace
 
-FaceShape ScanFacePhoto(const FacePhoto &photo)
+Bool IsValidPhoto(const FacePhoto &photo)
 {
-    FaceShape shape;
-    if (photo.width < 32 || photo.height < 32 ||
-        photo.rgba.size() < static_cast<size_t>(photo.width) * photo.height * 4)
-    {
-        return shape;
-    }
-    PhotoScanner scanner(photo);
-    if (!scanner.SampleSkin())
-    {
-        return shape;
-    }
+    return photo.width >= 32 && photo.height >= 32 &&
+           photo.rgba.size() >= static_cast<size_t>(photo.width) * photo.height * 4;
+}
+
+// A photo point in the face frame of `shape`: x across the face (u units), y down along it
+// from the point between the eyes.
+DotPoint ToFaceFrame(const FaceShape &shape, const Float u, const Float v)
+{
+    const Float c = std::cos(shape.eyeTilt);
+    const Float s = std::sin(shape.eyeTilt);
+    const Float du = u - shape.centerU;
+    const Float dv = v - shape.eyeV;
+    return DotPoint{c * du + s * dv, -s * du + c * dv};
+}
+
+// Typical ratio of the width of the face at the outside of the ears to the eye spacing.
+constexpr Float TYPICAL_EAR_TO_EYE = 2.45f;
+
+// The landmarks of a front photo from the dots placed in the face scan dialog.
+void ApplyFrontDots(FaceShape &shape, const FrontDots &dots)
+{
+    const Float du = dots.rightEye.u - dots.leftEye.u;
+    const Float dv = dots.rightEye.v - dots.leftEye.v;
+    const Float half = std::clamp(0.5f * std::sqrt(du * du + dv * dv), 0.03f, 0.45f);
+    shape.manualDots = true;
+    shape.centerU = (dots.leftEye.u + dots.rightEye.u) * 0.5f;
+    shape.eyeV = (dots.leftEye.v + dots.rightEye.v) * 0.5f;
+    // A photo held upside down is not a tilt; past 35 degrees the dots are taken as level.
+    const Float tilt = std::atan2(dv, std::fabs(du) > 1e-4f ? std::fabs(du) : 1e-4f);
+    shape.eyeTilt = std::fabs(tilt) < 0.6f ? tilt : 0.0f;
+    shape.eyeHalfSpacing = half;
+
+    const Float scale = half / FaceShape{}.eyeHalfSpacing;
+    const Float nose = ToFaceFrame(shape, dots.nose.u, dots.nose.v).v;
+    const Float mouth = ToFaceFrame(shape, dots.mouth.u, dots.mouth.v).v;
+    const Float chin = ToFaceFrame(shape, dots.chin.u, dots.chin.v).v;
+    shape.noseV = shape.eyeV + std::max(nose, 0.15f * half);
+    shape.mouthV = std::max(shape.eyeV + mouth, shape.noseV + 0.1f * half);
+    shape.chinV = std::max(shape.eyeV + chin, shape.mouthV + 0.2f * half);
+    shape.browV = shape.eyeV - 0.11f * scale;
+    shape.noseHalfWidth = 0.065f * scale;
+    shape.mouthHalfWidth = 0.1f * scale;
+
+    const Float left = ToFaceFrame(shape, dots.leftEar.u, dots.leftEar.v).u;
+    const Float right = ToFaceFrame(shape, dots.rightEar.u, dots.rightEar.v).u;
+    shape.faceHalfWidth = std::clamp(std::fabs(right - left) * 0.5f, half * 1.2f, half * 4.0f);
+    shape.cheekWidth = std::clamp(shape.faceHalfWidth / half / TYPICAL_EAR_TO_EYE, 0.86f, 1.08f);
+}
+
+// Finds the eyes, brows, mouth, nose and chin in a photo that follows the capture guide.
+void DetectLandmarks(const PhotoScanner &scanner, FaceShape &shape)
+{
     const auto darkness = [&scanner](const Int32 x, const Int32 y)
     { return scanner.Darkness(x, y); };
     const auto lip = [&scanner](const Int32 x, const Int32 y) { return scanner.LipScore(x, y); };
@@ -340,9 +380,11 @@ FaceShape ScanFacePhoto(const FacePhoto &photo)
     {
         shape.eyeV = std::clamp((left_v + right_v) * 0.5f, 0.39f, 0.52f);
         shape.eyeHalfSpacing = std::clamp((right_u - left_u) * 0.5f, 0.15f, 0.27f);
+        shape.centerU = std::clamp((left_u + right_u) * 0.5f, 0.45f, 0.55f);
     }
-    const Float eye_left = 0.5f - shape.eyeHalfSpacing;
-    const Float eye_right = 0.5f + shape.eyeHalfSpacing;
+    const Float center = shape.centerU;
+    const Float eye_left = center - shape.eyeHalfSpacing;
+    const Float eye_right = center + shape.eyeHalfSpacing;
 
     // Brows: darkest band above the eyes.
     shape.browV = shape.eyeV - 0.11f;
@@ -362,11 +404,12 @@ FaceShape ScanFacePhoto(const FacePhoto &photo)
     shape.mouthV = std::clamp(shape.eyeV + 0.24f, 0.62f, 0.8f);
     if (scanner.FindPeakRow(
             shape.eyeV + 0.13f, 0.86f, 0.1f,
-            [&](const Int32 y) { return scanner.RowMean(y, 0.42f, 0.58f, lip); }, shape.mouthV
+            [&](const Int32 y) { return scanner.RowMean(y, center - 0.08f, center + 0.08f, lip); },
+            shape.mouthV
         ))
     {
         const Int32 row = scanner.ToY(shape.mouthV);
-        const Float peak = scanner.RowMean(row, 0.45f, 0.55f, lip);
+        const Float peak = scanner.RowMean(row, center - 0.05f, center + 0.05f, lip);
         shape.mouthHalfWidth = std::clamp(
             scanner.FeatureHalfWidth(row, 0.18f, std::max(0.1f, peak * 0.45f), lip), 0.06f, 0.16f
         );
@@ -378,11 +421,13 @@ FaceShape ScanFacePhoto(const FacePhoto &photo)
     shape.noseV = std::min(shape.eyeV + 0.12f, nose_bottom);
     if (scanner.FindPeakRow(
             shape.eyeV + 0.07f, nose_bottom, 0.08f,
-            [&](const Int32 y) { return scanner.RowMean(y, 0.45f, 0.55f, darkness); }, shape.noseV
+            [&](const Int32 y)
+            { return scanner.RowMean(y, center - 0.05f, center + 0.05f, darkness); },
+            shape.noseV
         ))
     {
         const Int32 row = scanner.ToY(shape.noseV);
-        const Float peak = scanner.RowMean(row, 0.45f, 0.55f, darkness);
+        const Float peak = scanner.RowMean(row, center - 0.05f, center + 0.05f, darkness);
         shape.noseHalfWidth = std::clamp(
             scanner.FeatureHalfWidth(row, 0.13f, std::max(0.08f, peak * 0.6f), darkness) + 0.012f,
             0.045f, 0.095f
@@ -393,12 +438,12 @@ FaceShape ScanFacePhoto(const FacePhoto &photo)
 
     // Chin: walk down the centre line until the skin ends or falls into the shadow under the jaw.
     shape.chinV = std::min(0.96f, shape.mouthV + 0.22f);
-    for (Int32 y = scanner.ToY(shape.mouthV + 0.08f); y < photo.height; ++y)
+    for (Int32 y = scanner.ToY(shape.mouthV + 0.08f); y < scanner.height; ++y)
     {
         Int32 skin = 0;
         Float luma = 0.0f;
         Int32 count = 0;
-        for (Int32 x = scanner.ToX(0.47f); x <= scanner.ToX(0.53f); ++x)
+        for (Int32 x = scanner.ToX(center - 0.03f); x <= scanner.ToX(center + 0.03f); ++x)
         {
             skin += scanner.IsSkin(x, y) ? 1 : 0;
             luma += scanner.At(x, y).luma;
@@ -411,51 +456,117 @@ FaceShape ScanFacePhoto(const FacePhoto &photo)
         }
     }
     shape.chinV = std::clamp(shape.chinV, shape.mouthV + 0.12f, 0.96f);
+}
 
-    // Skull widths relative to a face that fills the capture guide ellipse.
-    const Float forehead_v = shape.browV - 0.08f;
-    const Float cheek_v = (shape.eyeV + shape.noseV) * 0.5f + 0.03f;
-    const Float jaw_v = (shape.mouthV + shape.chinV) * 0.5f;
-    const Float forehead = scanner.SkinHalfWidth(forehead_v, 0.0f);
-    const Float cheek = scanner.SkinHalfWidth(cheek_v, 0.16f);
-    const Float jaw = scanner.SkinHalfWidth(jaw_v, 0.12f);
+// Skull widths relative to a typical face: one that fills the capture guide ellipse, or, with
+// hand placed dots, one with the same eye spacing.
+void MeasureWidths(const PhotoScanner &scanner, FaceShape &shape)
+{
     const FaceShape defaults;
+    const Float scale = shape.manualDots ? shape.eyeHalfSpacing / defaults.eyeHalfSpacing : 1.0f;
+    auto reference = [&shape, &defaults, scale](const Float v)
+    {
+        const Float guide_v = shape.manualDots ? defaults.eyeV + (v - shape.eyeV) / scale : v;
+        return GuideHalfWidth(guide_v) * GUIDE_OPAQUE_FRACTION * scale;
+    };
+    const Float forehead_v = shape.browV - 0.08f * scale;
+    const Float cheek_v = (shape.eyeV + shape.noseV) * 0.5f + 0.03f * scale;
+    const Float jaw_v = (shape.mouthV + shape.chinV) * 0.5f;
+    const Float forehead = scanner.SkinHalfWidth(forehead_v, 0.0f, shape.centerU);
+    const Float cheek = scanner.SkinHalfWidth(cheek_v, 0.16f * scale, shape.centerU);
+    const Float jaw = scanner.SkinHalfWidth(jaw_v, 0.12f * scale, shape.centerU);
     if (forehead > 0.0f)
     {
-        const Float ratio = forehead / (GuideHalfWidth(forehead_v) * GUIDE_OPAQUE_FRACTION);
+        const Float ratio = forehead / reference(forehead_v);
         shape.foreheadWidth =
             std::min(1.0f, defaults.foreheadWidth * std::clamp(ratio, 0.88f, 1.04f));
     }
-    if (cheek > 0.0f)
+    // With dots the ears give the cheek width (ApplyFrontDots).
+    if (cheek > 0.0f && !shape.manualDots)
     {
-        const Float ratio = cheek / (GuideHalfWidth(cheek_v) * GUIDE_OPAQUE_FRACTION);
-        shape.cheekWidth = std::clamp(ratio, 0.85f, 1.02f);
+        shape.cheekWidth = std::clamp(cheek / reference(cheek_v), 0.85f, 1.02f);
+        shape.faceHalfWidth = cheek;
     }
     if (jaw > 0.0f)
     {
-        const Float reference =
-            GuideHalfWidth(jaw_v) * GUIDE_OPAQUE_FRACTION * TYPICAL_JAW_FRACTION;
-        const Float jaw_ratio = std::clamp(jaw / reference, 0.8f, 1.12f);
+        const Float jaw_ratio =
+            std::clamp(jaw / (reference(jaw_v) * TYPICAL_JAW_FRACTION), 0.8f, 1.12f);
         shape.jawWidth = defaults.jawWidth * jaw_ratio;
         shape.chinWidth = defaults.chinWidth * std::clamp(jaw_ratio, 0.85f, 1.15f);
     }
+}
 
+Float SmoothStep01(const Float t)
+{
+    const Float x = std::clamp(t, 0.0f, 1.0f);
+    return x * x * (3.0f - 2.0f * x);
+}
+
+// 1 inside an ellipse of the face frame, fading to 0 over `feather` outside it.
+Float FaceEllipse(const FaceShape &shape, const Float u, const Float v, const Float center_y,
+                  const Float radius_x, const Float radius_y, const Float feather)
+{
+    const DotPoint p = ToFaceFrame(shape, u, v);
+    const Float x = p.u / radius_x;
+    const Float y = (p.v - center_y) / radius_y;
+    const Float distance = (std::sqrt(x * x + y * y) - 1.0f) * std::min(radius_x, radius_y);
+    return 1.0f - SmoothStep01(distance / feather + 0.5f);
+}
+} // namespace
+
+FaceShape ScanFacePhoto(const FacePhoto &photo, const FrontDots &dots)
+{
+    FaceShape shape;
+    if (!IsValidPhoto(photo))
+    {
+        return shape;
+    }
+    if (dots.set)
+    {
+        ApplyFrontDots(shape, dots);
+    }
+    PhotoScanner scanner(photo);
+    Bool has_skin = false;
+    if (dots.set)
+    {
+        // The cheeks below the eyes and the bridge of the nose.
+        const Float h = shape.eyeHalfSpacing;
+        const Float cheek_v = shape.eyeV + (shape.noseV - shape.eyeV) * 0.9f;
+        const Float bridge_v = shape.eyeV + (shape.noseV - shape.eyeV) * 0.4f;
+        has_skin = scanner.SampleSkin({{shape.centerU - h * 1.2f, cheek_v},
+                                       {shape.centerU + h * 1.2f, cheek_v},
+                                       {shape.centerU, bridge_v}});
+    }
+    else
+    {
+        has_skin = scanner.SampleSkin();
+        if (!has_skin)
+        {
+            return shape;
+        }
+        DetectLandmarks(scanner, shape);
+    }
+    if (has_skin)
+    {
+        MeasureWidths(scanner, shape);
+    }
     // Depths cannot be seen in a front photo; they come from the side views (ApplySideViews).
     return shape;
 }
 
 void ClipPhotoToFace(FacePhoto &photo, const FaceShape &shape)
 {
-    if (photo.width < 32 || photo.height < 32 ||
-        photo.rgba.size() < static_cast<size_t>(photo.width) * photo.height * 4)
+    if (!IsValidPhoto(photo))
     {
         return;
     }
     PhotoScanner scanner(photo);
-    if (!scanner.SampleSkin())
-    {
-        return;
-    }
+    const Bool has_skin = shape.manualDots
+                              ? scanner.SampleSkin({{shape.centerU - shape.eyeHalfSpacing * 1.2f,
+                                                     (shape.eyeV + shape.noseV) * 0.5f},
+                                                    {shape.centerU + shape.eyeHalfSpacing * 1.2f,
+                                                     (shape.eyeV + shape.noseV) * 0.5f}})
+                              : scanner.SampleSkin();
 
     // Face edge per row, found by walking in from the sides to the first run of skin, so the
     // eyes, brows and mouth inside the face never cut it short.
@@ -464,7 +575,7 @@ void ClipPhotoToFace(FacePhoto &photo, const FaceShape &shape)
     Int32 face_rows = 0;
     const Int32 top = scanner.ToY(0.06f);
     const Int32 bottom = scanner.ToY(shape.chinV + 0.015f);
-    for (Int32 y = top; y <= bottom; ++y)
+    for (Int32 y = top; has_skin && y <= bottom; ++y)
     {
         Float extents[2] = {-1.0f, -1.0f};
         for (Int32 side = 0; side < 2; ++side)
@@ -474,14 +585,15 @@ void ClipPhotoToFace(FacePhoto &photo, const FaceShape &shape)
             for (Int32 x = side == 0 ? 0 : photo.width - 1; x >= 0 && x < photo.width;
                  x += direction)
             {
-                if (std::fabs(scanner.ToU(x) - 0.5f) < 0.02f)
+                if (std::fabs(scanner.ToU(x) - shape.centerU) < 0.02f)
                 {
                     break;
                 }
                 run = scanner.IsSkin(x, y) ? run + 1 : 0;
                 if (run == SKIN_RUN)
                 {
-                    extents[side] = std::fabs(scanner.ToU(x - direction * (SKIN_RUN - 1)) - 0.5f);
+                    extents[side] =
+                        std::fabs(scanner.ToU(x - direction * (SKIN_RUN - 1)) - shape.centerU);
                     break;
                 }
             }
@@ -492,14 +604,11 @@ void ClipPhotoToFace(FacePhoto &photo, const FaceShape &shape)
             ++face_rows;
         }
     }
-    if (face_rows < (bottom - top) / 3)
-    {
-        return;
-    }
+    const Bool traced = has_skin && face_rows >= (bottom - top) / 3;
 
     // Median over five rows removes single row noise from the outline.
     std::vector<Float> smoothed(half_widths.size(), 0.0f);
-    for (Int32 y = 0; y < photo.height; ++y)
+    for (Int32 y = 0; traced && y < photo.height; ++y)
     {
         std::array<Float, 5> window{};
         for (Int32 i = 0; i < 5; ++i)
@@ -511,16 +620,40 @@ void ClipPhotoToFace(FacePhoto &photo, const FaceShape &shape)
         smoothed[static_cast<size_t>(y)] = window[2];
     }
 
+    // The middle of the face (brows, eyes, nose, mouth, chin) always stays, even where the
+    // outline was not found (a beard, glasses, shadows or hair across the cheeks), so the
+    // photo's eyes and mouth are always on the head. Without an outline the whole face oval
+    // (as wide as the ears) is used instead.
+    const Float h = shape.eyeHalfSpacing;
+    const Float core_top = shape.browV - shape.eyeV - 0.25f * h;
+    const Float core_bottom = shape.chinV - shape.eyeV - 0.05f * h;
+    const Float core_rx = std::max(h * 1.55f, shape.mouthHalfWidth * 1.5f);
+    const Float face_top = -(shape.mouthV - shape.eyeV) * 1.5f;
+    const Float face_bottom = shape.chinV - shape.eyeV;
+    const Float face_rx = std::max(shape.faceHalfWidth * 0.95f, core_rx);
     constexpr Float FEATHER = 0.025f;
     for (Int32 y = 0; y < photo.height; ++y)
     {
         const Float half = smoothed[static_cast<size_t>(y)];
         for (Int32 x = 0; x < photo.width; ++x)
         {
-            const Float inside = (half - std::fabs(scanner.ToU(x) - 0.5f)) / FEATHER + 0.5f;
-            const Float t = half > 0.0f ? std::clamp(inside, 0.0f, 1.0f) : 0.0f;
+            const Float u = scanner.ToU(x);
+            const Float v = scanner.ToV(y);
+            Float keep = FaceEllipse(shape, u, v, (core_top + core_bottom) * 0.5f, core_rx,
+                                     (core_bottom - core_top) * 0.5f, FEATHER * 1.5f);
+            if (traced)
+            {
+                const Float inside = (half - std::fabs(u - shape.centerU)) / FEATHER + 0.5f;
+                keep = std::max(keep, half > 0.0f ? SmoothStep01(inside) : 0.0f);
+            }
+            else
+            {
+                keep = std::max(keep, FaceEllipse(shape, u, v, (face_top + face_bottom) * 0.5f,
+                                                  face_rx, (face_bottom - face_top) * 0.5f,
+                                                  FEATHER * 2.0f));
+            }
             UInt8 &alpha = photo.rgba[(static_cast<size_t>(y) * photo.width + x) * 4 + 3];
-            alpha = static_cast<UInt8>(std::lround(alpha * t * t * (3.0f - 2.0f * t)));
+            alpha = static_cast<UInt8>(std::lround(alpha * keep));
         }
     }
 }
@@ -550,7 +683,8 @@ Int32 ProfileRow(const Float t)
 class ProfileSegmenter final
 {
   public:
-    explicit ProfileSegmenter(const FacePhoto &photo) : photo(photo), scanner(photo)
+    ProfileSegmenter(const FacePhoto &photo, const std::vector<std::array<Float, 2>> &cheeks)
+        : photo(photo), scanner(photo)
     {
         Float sum[3] = {};
         Float sum_sq[3] = {};
@@ -585,7 +719,7 @@ class ProfileSegmenter final
             threshold = std::max(40.0f, deviation * 4.0f);
         }
         // Cheek patches between the ear and the nose, for photos on a busy background.
-        hasSkin = scanner.SampleSkin({{0.55f, 0.58f}, {0.6f, 0.62f}, {0.5f, 0.62f}, {0.58f, 0.52f}});
+        hasSkin = scanner.SampleSkin(cheeks);
     }
 
     Bool IsHead(const Int32 x, const Int32 y) const
@@ -695,24 +829,44 @@ Int32 FindExtreme(const FaceProfile &profile, const Float t0, const Float t1, co
 }
 } // namespace
 
-Bool ScanFaceProfile(const FacePhoto &photo, FaceProfile &profile)
+Bool ScanFaceProfile(const FacePhoto &photo, FaceProfile &profile, const SideDots &dots)
 {
     profile = FaceProfile{};
-    if (photo.width < 32 || photo.height < 32 ||
-        photo.rgba.size() < static_cast<size_t>(photo.width) * photo.height * 4)
+    if (!IsValidPhoto(photo))
     {
         return false;
     }
-    const ProfileSegmenter segmenter(photo);
+    // The guide: eyes on PROFILE_EYE_V, mouth on PROFILE_MOUTH_V, nose tip near u = 0.74.
+    Float eye_v = PROFILE_EYE_V;
+    Float unit_v = PROFILE_UNIT_V;
+    Float nose_u = 0.74f;
+    if (dots.set && dots.mouth.v - dots.eye.v > 0.03f)
+    {
+        eye_v = dots.eye.v;
+        unit_v = dots.mouth.v - dots.eye.v;
+        nose_u = dots.nose.u;
+        profile.hasHints = true;
+        profile.noseHintT = (dots.nose.v - eye_v) / unit_v;
+        profile.chinHintT = (dots.chin.v - eye_v) / unit_v;
+    }
+    // Cheek patches between the ear and the nose, for photos on a busy background.
+    auto cheek = [&](const Float back, const Float down)
+    { return std::array<Float, 2>{nose_u - back * unit_v, eye_v + down * unit_v}; };
+    const ProfileSegmenter segmenter(
+        photo, {cheek(0.76f, 0.52f), cheek(0.56f, 0.68f), cheek(0.96f, 0.68f), cheek(0.64f, 0.28f)}
+    );
     if (!segmenter.CanUse())
     {
         return false;
     }
-    const Float unit_x = PROFILE_UNIT_V * photo.height / photo.width;
+    const Float unit_x = unit_v * photo.height / photo.width;
+    profile.eyeV = eye_v;
+    profile.unitV = unit_v;
+    profile.unitU = unit_x;
     Int32 front_rows = 0;
     for (Int32 i = 0; i < PROFILE_ROWS; ++i)
     {
-        const Float v = PROFILE_EYE_V + ProfileRowT(i) * PROFILE_UNIT_V;
+        const Float v = eye_v + ProfileRowT(i) * unit_v;
         const Int32 y = static_cast<Int32>(v * photo.height);
         if (y < 0 || y >= photo.height)
         {
@@ -748,7 +902,10 @@ Bool ScanFaceProfile(const FacePhoto &photo, FaceProfile &profile)
 ProfileFeatures ExtractProfileFeatures(const FaceProfile &profile)
 {
     ProfileFeatures features;
-    const Int32 nose = FindExtreme(profile, 0.15f, 1.0f, true);
+    // Dots narrow the search to near where the nose tip and the chin were marked.
+    const Float nose_t0 = profile.hasHints ? std::max(0.1f, profile.noseHintT - 0.2f) : 0.15f;
+    const Float nose_t1 = profile.hasHints ? std::min(1.05f, profile.noseHintT + 0.2f) : 1.0f;
+    const Int32 nose = FindExtreme(profile, nose_t0, std::max(nose_t0, nose_t1), true);
     const Int32 brow = FindExtreme(profile, -0.8f, -0.05f, true);
     if (nose < 0 || brow < 0)
     {
@@ -765,7 +922,9 @@ ProfileFeatures ExtractProfileFeatures(const FaceProfile &profile)
 
     // Chin: the most forward point below the lips, before the outline turns back under the jaw.
     Int32 chin = -1;
-    for (Int32 i = ProfileRow(1.2f); i <= ProfileRow(1.95f); ++i)
+    const Float chin_t0 =
+        profile.hasHints ? std::clamp(profile.chinHintT - 0.3f, 1.15f, 1.7f) : 1.2f;
+    for (Int32 i = ProfileRow(chin_t0); i <= ProfileRow(1.95f); ++i)
     {
         if (!profile.hasFront[i])
         {

@@ -347,6 +347,14 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
     display: block;
 }
 .adjust-tip { margin: 6px 0 0; text-align: center; color: var(--muted); font-size: 12px; }
+.dots-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+    margin-top: 8px; padding: 8px 10px;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);
+    font-size: 12px;
+}
+.dots-state { font-weight: 600; }
+.dots-tip { color: var(--muted); flex: 1 1 180px; }
 .adjust-controls .slider { grid-template-columns: 86px 1fr; }
 
 .scan-card { width: min(980px, 100%); }

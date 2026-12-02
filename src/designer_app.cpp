@@ -315,11 +315,41 @@ void DesignerApp::SetFaceView(const Int32 view, const UInt8 *rgba, const Int32 w
     photo.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
 }
 
+void DesignerApp::SetFaceDots(const Int32 view, const Float *values, const Int32 count)
+{
+    if (view < 0 || view >= static_cast<Int32>(FaceView::COUNT))
+    {
+        LOGERROR("Invalid face view %i", view);
+        return;
+    }
+    auto point = [values](const Int32 index)
+    {
+        return DotPoint{std::clamp(values[index * 2], -0.5f, 1.5f),
+                        std::clamp(values[index * 2 + 1], -0.5f, 1.5f)};
+    };
+    if (view == static_cast<Int32>(FaceView::FRONT))
+    {
+        frontDots = FrontDots{};
+        if (values != nullptr && count == 7)
+        {
+            frontDots = FrontDots{true,     point(0), point(1), point(2),
+                                  point(3), point(4), point(5), point(6)};
+        }
+        return;
+    }
+    SideDots &dots = sideDots[static_cast<size_t>(view)];
+    dots = SideDots{};
+    if (values != nullptr && count == 4)
+    {
+        dots = SideDots{true, point(0), point(1), point(2), point(3)};
+    }
+}
+
 void DesignerApp::UpdateFace()
 {
     const FacePhoto &front = faceViews[static_cast<size_t>(FaceView::FRONT)];
     facePhoto = front;
-    photoFaceShape = front.width > 0 ? ScanFacePhoto(front) : FaceShape{};
+    photoFaceShape = front.width > 0 ? ScanFacePhoto(front, frontDots) : FaceShape{};
     if (front.width > 0)
     {
         ClipPhotoToFace(facePhoto, photoFaceShape);
@@ -329,16 +359,19 @@ void DesignerApp::UpdateFace()
     Bool has_view = front.width > 0;
     for (const FaceView view : {FaceView::RIGHT_SIDE, FaceView::LEFT_SIDE})
     {
-        const FacePhoto &photo = faceViews[static_cast<size_t>(view)];
+        const size_t index = static_cast<size_t>(view);
+        const FacePhoto &photo = faceViews[index];
+        sideProfiles[index] = FaceProfile{};
+        sideFeatures[index] = ProfileFeatures{};
         if (photo.width == 0)
         {
             continue;
         }
         has_view = true;
-        FaceProfile profile;
-        if (ScanFaceProfile(photo, profile))
+        if (ScanFaceProfile(photo, sideProfiles[index], sideDots[index]))
         {
-            sides.push_back(ExtractProfileFeatures(profile));
+            sideFeatures[index] = ExtractProfileFeatures(sideProfiles[index]);
+            sides.push_back(sideFeatures[index]);
         }
     }
     ApplySideViews(photoFaceShape, sides, GetBaseModel().face.profile);
@@ -354,6 +387,10 @@ void DesignerApp::ClearFacePhoto()
     }
     facePhoto = FacePhoto{};
     photoFaceShape = FaceShape{};
+    frontDots = FrontDots{};
+    sideDots = {};
+    sideProfiles = {};
+    sideFeatures = {};
     config.usePhotoFace = false;
     RebuildCharacter();
 }
@@ -408,9 +445,88 @@ UInt32 DesignerApp::GetTriangleCount() const
     return triangleCount;
 }
 
+namespace
+{
+std::string DotsJson(const std::vector<DotPoint> &points)
+{
+    std::string json = "[";
+    char buffer[48];
+    for (size_t i = 0; i < points.size(); ++i)
+    {
+        std::snprintf(buffer, sizeof(buffer), "%s%.4f,%.4f", i > 0 ? "," : "", points[i].u,
+                      points[i].v);
+        json += buffer;
+    }
+    return json + "]";
+}
+
+// The front landmarks as dots: the ones placed by hand, or where the scan found them.
+std::vector<DotPoint> FrontDotsOf(const FaceShape &shape, const FrontDots &dots)
+{
+    if (dots.set)
+    {
+        return {dots.leftEye, dots.rightEye, dots.nose,    dots.mouth,
+                dots.chin,    dots.leftEar,  dots.rightEar};
+    }
+    const Float c = std::cos(shape.eyeTilt);
+    const Float s = std::sin(shape.eyeTilt);
+    auto at = [&](const Float x, const Float y)
+    { return DotPoint{shape.centerU + c * x - s * y, shape.eyeV + s * x + c * y}; };
+    const Float h = shape.eyeHalfSpacing;
+    const Float ear_y = (shape.noseV - shape.eyeV) * 0.5f;
+    return {at(-h, 0.0f),
+            at(h, 0.0f),
+            at(0.0f, shape.noseV - shape.eyeV),
+            at(0.0f, shape.mouthV - shape.eyeV),
+            at(0.0f, shape.chinV - shape.eyeV),
+            at(-shape.faceHalfWidth, ear_y),
+            at(shape.faceHalfWidth, ear_y)};
+}
+
+// A side view's dots: the ones placed by hand, where the scan found the features, or none.
+std::vector<DotPoint> SideDotsOf(const SideDots &dots, const FaceProfile &profile,
+                                 const ProfileFeatures &features)
+{
+    if (dots.set)
+    {
+        return {dots.eye, dots.nose, dots.mouth, dots.chin};
+    }
+    if (!features.valid)
+    {
+        return {};
+    }
+    auto at = [&profile](const Float forward, const Float t)
+    { return DotPoint{0.5f + forward * profile.unitU, profile.eyeV + t * profile.unitV}; };
+    // The eye is about a third of the eye-to-mouth height behind the top of the nose.
+    return {at(features.sellion - 0.35f, 0.0f), at(features.noseTip, features.noseT),
+            at(features.lips, 1.0f), at(features.chin, features.chinT)};
+}
+} // namespace
+
 std::string DesignerApp::GetFaceShapeJson() const
 {
     const FaceShape shape = GetActiveFaceShape();
+    std::string dots = "{";
+    if (faceViews[static_cast<size_t>(FaceView::FRONT)].width > 0)
+    {
+        dots += "\"front\":" + DotsJson(FrontDotsOf(photoFaceShape, frontDots)) + ",";
+    }
+    for (const FaceView view : {FaceView::RIGHT_SIDE, FaceView::LEFT_SIDE})
+    {
+        const size_t index = static_cast<size_t>(view);
+        if (faceViews[index].width > 0)
+        {
+            const auto points =
+                SideDotsOf(sideDots[index], sideProfiles[index], sideFeatures[index]);
+            dots += std::string(view == FaceView::RIGHT_SIDE ? "\"right\":" : "\"left\":") +
+                    DotsJson(points) + ",";
+        }
+    }
+    if (dots.size() > 1)
+    {
+        dots.pop_back();
+    }
+    dots += "}";
     char buffer[768];
     std::snprintf(
         buffer, sizeof(buffer),
@@ -418,15 +534,17 @@ std::string DesignerApp::GetFaceShapeJson() const
         "\"noseHalfWidth\":%.3f,\"mouthV\":%.3f,\"mouthHalfWidth\":%.3f,\"chinV\":%.3f,"
         "\"foreheadWidth\":%.3f,\"cheekWidth\":%.3f,\"jawWidth\":%.3f,\"chinWidth\":%.3f,"
         "\"noseDepth\":%.3f,\"browForward\":%.3f,\"lipForward\":%.3f,\"chinForward\":%.3f,"
-        "\"headLength\":%.3f,\"sideViews\":%i,\"unitMm\":%.2f}",
+        "\"headLength\":%.3f,\"sideViews\":%i,\"unitMm\":%.2f,\"centerU\":%.3f,"
+        "\"eyeTilt\":%.3f,\"faceHalfWidth\":%.3f,\"manualDots\":%s,\"dots\":",
         shape.browV, shape.eyeV, shape.eyeHalfSpacing, shape.noseV, shape.noseHalfWidth,
         shape.mouthV, shape.mouthHalfWidth, shape.chinV, shape.foreheadWidth, shape.cheekWidth,
         shape.jawWidth, shape.chinWidth, shape.noseDepth, shape.browForward, shape.lipForward,
         shape.chinForward, shape.headLength, shape.sideViews,
         // Size of the side view offsets (eye-to-mouth heights) on this character, in mm.
-        GetBaseModel().face.profileUnit * 1000.0f * config.height * config.headSize
+        GetBaseModel().face.profileUnit * 1000.0f * config.height * config.headSize,
+        shape.centerU, shape.eyeTilt, shape.faceHalfWidth, shape.manualDots ? "true" : "false"
     );
-    return buffer;
+    return buffer + dots + "}";
 }
 
 std::string DesignerApp::GetConfigJson() const

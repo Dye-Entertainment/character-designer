@@ -48,6 +48,10 @@ class DesignerApp final : public GameApplication
     // Stores one view of the face (FaceView); null pixels clear it. UpdateFace scans the stored
     // views and rebuilds the head.
     void SetFaceView(const Int32 view, const UInt8 *rgba, const Int32 width, const Int32 height);
+    // Landmark dots placed by hand on a view (u, v pairs on its photo): the front takes 7 (left
+    // eye, right eye, nose, mouth, chin, left ear, right ear), a side view 4 (eye, nose tip,
+    // mouth, chin). Any other count clears them, so the view's landmarks are detected again.
+    void SetFaceDots(const Int32 view, const Float *values, const Int32 count);
     void UpdateFace();
     void ClearFacePhoto();
     void SetCamera(const OrbitCamera &camera);
@@ -73,6 +77,11 @@ class DesignerApp final : public GameApplication
     std::array<FacePhoto, static_cast<size_t>(FaceView::COUNT)> faceViews;
     FacePhoto facePhoto; // the front view, clipped to the face
     FaceShape photoFaceShape;
+    FrontDots frontDots;
+    std::array<SideDots, static_cast<size_t>(FaceView::COUNT)> sideDots;
+    // What the last scan found on each side view, for the dots of the face scan dialog.
+    std::array<FaceProfile, static_cast<size_t>(FaceView::COUNT)> sideProfiles;
+    std::array<ProfileFeatures, static_cast<size_t>(FaceView::COUNT)> sideFeatures;
     OrbitCamera orbit;
     Int32 viewportWidth = 960;
     Int32 viewportHeight = 720;
