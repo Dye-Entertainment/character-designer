@@ -265,7 +265,10 @@ std::vector<UInt8> WriteCharacterGlb(
                            {{"baseColorTexture", {{"index", 0}}},
                             {"metallicFactor", 0.0},
                             {"roughnessFactor", 0.9}}}}};
-    gltf["samplers"] = {{{"magFilter", 9729}, {"minFilter", 9729}, {"wrapS", 33071}, {"wrapT", 33071}}};
+    // NEAREST filtering keeps the pixelated PS1 style texels sharp.
+    gltf["samplers"] = {
+        {{"magFilter", 9728}, {"minFilter", 9728}, {"wrapS", 33071}, {"wrapT", 33071}}
+    };
     gltf["images"] = {{{"name", "CharacterAtlas"}, {"bufferView", image_view}, {"mimeType", "image/png"}}};
     gltf["textures"] = {{{"sampler", 0}, {"source", 0}}};
 

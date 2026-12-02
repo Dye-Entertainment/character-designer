@@ -24,6 +24,26 @@ Rgb ToRgb(const ColorRGB &color)
                static_cast<Float>(color.b)};
 }
 
+constexpr Float BAYER_4X4[4][4] = {
+    {0.0f, 8.0f, 2.0f, 10.0f}, {12.0f, 4.0f, 14.0f, 6.0f}, {3.0f, 11.0f, 1.0f, 9.0f},
+    {15.0f, 7.0f, 13.0f, 5.0f}
+};
+
+// Rounds a 0..255 channel to the 5 bit colour depth, nudged by an ordered dither threshold in
+// -0.5..0.5 of a colour step.
+Float QuantizeChannel(const Float value, const Float threshold)
+{
+    const Float steps = static_cast<Float>(COLOR_LEVELS);
+    const Float level = std::floor(value / 255.0f * steps + 0.5f + threshold);
+    return std::clamp(level, 0.0f, steps) / steps * 255.0f;
+}
+
+Rgb QuantizeColor(const Rgb &color, const Float threshold = 0.0f)
+{
+    return Rgb{QuantizeChannel(color.r, threshold), QuantizeChannel(color.g, threshold),
+               QuantizeChannel(color.b, threshold)};
+}
+
 Rgb Shade(const Rgb &color, const Float factor)
 {
     return Rgb{std::clamp(color.r * factor, 0.0f, 255.0f),
@@ -267,6 +287,36 @@ void BlendPhoto(TextureAtlas &atlas, const FacePhoto &photo)
         }
     }
 }
+
+// Turns the face region into a low resolution, 15 bit, ordered dithered texture.
+void PixelateFaceRegion(TextureAtlas &atlas)
+{
+    for (Int32 block_y = 0; block_y < FACE_REGION_SIZE; block_y += FACE_PIXEL_SIZE)
+    {
+        for (Int32 block_x = 0; block_x < FACE_REGION_SIZE; block_x += FACE_PIXEL_SIZE)
+        {
+            Rgb sum{0.0f, 0.0f, 0.0f};
+            for (Int32 y = block_y; y < block_y + FACE_PIXEL_SIZE; ++y)
+            {
+                for (Int32 x = block_x; x < block_x + FACE_PIXEL_SIZE; ++x)
+                {
+                    const UInt8 *pixel =
+                        &atlas.rgba[(static_cast<size_t>(y) * atlas.width + x) * 4];
+                    sum.r += pixel[0];
+                    sum.g += pixel[1];
+                    sum.b += pixel[2];
+                }
+            }
+            const Float count = static_cast<Float>(FACE_PIXEL_SIZE * FACE_PIXEL_SIZE);
+            const Int32 dither_x = (block_x / FACE_PIXEL_SIZE) % 4;
+            const Int32 dither_y = (block_y / FACE_PIXEL_SIZE) % 4;
+            const Float threshold = (BAYER_4X4[dither_y][dither_x] + 0.5f) / 16.0f - 0.5f;
+            const Rgb color =
+                QuantizeColor(Rgb{sum.r / count, sum.g / count, sum.b / count}, threshold);
+            FillRect(atlas, block_x, block_y, FACE_PIXEL_SIZE, FACE_PIXEL_SIZE, color);
+        }
+    }
+}
 } // namespace
 
 TextureAtlas BuildTextureAtlas(const CharacterConfig &config, const FacePhoto *photo)
@@ -281,7 +331,7 @@ TextureAtlas BuildTextureAtlas(const CharacterConfig &config, const FacePhoto *p
         const Int32 column = static_cast<Int32>(slot) % PALETTE_COLUMNS;
         const Int32 row = static_cast<Int32>(slot) / PALETTE_COLUMNS;
         FillRect(atlas, PALETTE_ORIGIN_X + column * PALETTE_CELL_SIZE, row * PALETTE_CELL_SIZE,
-                 PALETTE_CELL_SIZE, PALETTE_CELL_SIZE, colors[slot]);
+                 PALETTE_CELL_SIZE, PALETTE_CELL_SIZE, QuantizeColor(colors[slot]));
     }
 
     FillRect(atlas, 0, 0, FACE_REGION_SIZE, FACE_REGION_SIZE, ToRgb(config.skinColor));
@@ -296,6 +346,7 @@ TextureAtlas BuildTextureAtlas(const CharacterConfig &config, const FacePhoto *p
     {
         DrawDefaultFace(atlas, config);
     }
+    PixelateFaceRegion(atlas);
     return atlas;
 }
 

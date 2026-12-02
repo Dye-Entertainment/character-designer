@@ -1,4 +1,5 @@
 #pragma once
+#include "face_shape.h"
 #include "mesh_builder.h"
 #include "skeleton.h"
 
@@ -10,4 +11,4 @@ struct GeneratedCharacter
     MeshBuilder mesh;
 };
 
-GeneratedCharacter GenerateCharacter(const CharacterConfig &config);
+GeneratedCharacter GenerateCharacter(const CharacterConfig &config, const FaceShape &face);

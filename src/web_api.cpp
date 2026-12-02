@@ -53,6 +53,14 @@ WEB_EXPORT void cd_resize(const Int32 width, const Int32 height)
     }
 }
 
+WEB_EXPORT void cd_set_retro(const Int32 enabled)
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->SetRetro(enabled != 0);
+    }
+}
+
 WEB_EXPORT UInt32 cd_export_glb()
 {
     auto *app = DesignerApp::GetInstance();
@@ -81,6 +89,16 @@ WEB_EXPORT char *cd_get_config()
 {
     auto *app = DesignerApp::GetInstance();
     const std::string json = app != nullptr ? app->GetConfigJson() : std::string("{}");
+    char *result = static_cast<char *>(std::malloc(json.size() + 1));
+    std::memcpy(result, json.c_str(), json.size() + 1);
+    return result;
+}
+
+// JSON of the face structure the head is built from: the scanned photo's, or the default one.
+WEB_EXPORT char *cd_get_face_shape()
+{
+    auto *app = DesignerApp::GetInstance();
+    const std::string json = app != nullptr ? app->GetFaceShapeJson() : std::string("{}");
     char *result = static_cast<char *>(std::malloc(json.size() + 1));
     std::memcpy(result, json.c_str(), json.size() + 1);
     return result;

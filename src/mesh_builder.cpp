@@ -183,9 +183,10 @@ void AddTube(MeshBuilder &builder, const TubeDescription &description)
 
     auto ring_point = [&description, sides](const TubeRing &ring, const UInt32 index)
     {
-        const Float angle =
-            description.angleOffset + 2.0f * PI * static_cast<Float>(index % sides) / sides;
-        return ring.center + ring.axisU * std::cos(angle) + ring.axisV * std::sin(angle);
+        const UInt32 side = index % sides;
+        const Float angle = description.angleOffset + 2.0f * PI * static_cast<Float>(side) / sides;
+        const Float scale = side < ring.sideScale.size() ? ring.sideScale[side] : 1.0f;
+        return ring.center + (ring.axisU * std::cos(angle) + ring.axisV * std::sin(angle)) * scale;
     };
 
     for (size_t r = 0; r + 1 < rings.size(); ++r)

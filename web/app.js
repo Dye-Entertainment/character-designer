@@ -2,6 +2,9 @@ import { FaceCapture, decodeFaceDataUrl } from './face-capture.js';
 
 const STORAGE_CONFIG = 'character-designer.config.v1';
 const STORAGE_FACE = 'character-designer.face.v1';
+const STORAGE_RETRO = 'character-designer.retro.v1';
+// Height in pixels of the low resolution PS1 style render, scaled up with nearest filtering.
+const RETRO_HEIGHT = 300;
 const $ = (id) => document.getElementById(id);
 
 const SKIN = ['#ffe0c4', '#f3c9a1', '#e0ac87', '#c68e5f', '#a26a42', '#7a4a2c', '#4f2f1c', '#9fd6a4', '#a9c4ff'];
@@ -89,6 +92,7 @@ const MIN_DISTANCE = 0.7;
 
 let config = loadConfig();
 let faceDataUrl = localStorage.getItem(STORAGE_FACE);
+let retro = localStorage.getItem(STORAGE_RETRO) !== 'off';
 let activeTab = 'body';
 let api = null;
 let pushTimer = 0;
@@ -276,7 +280,7 @@ function faceCard() {
     return el('div', { class: 'face-card' }, [
         thumb,
         el('div', {}, [
-            el('p', { text: config.usePhotoFace ? 'Your photo is on the character. The drawn expression is replaced by it.' : 'Take a picture with your camera (or upload one) and put your face on the character.' }),
+            el('p', { text: config.usePhotoFace ? 'Your photo was scanned: the head takes the shape of your brow, eyes, nose, mouth and jaw, and only your face is put on it as a pixelated texture.' : 'Take a picture with your camera (or upload one) and put your face on the character.' }),
             buttons,
         ]),
     ]);
@@ -561,7 +565,9 @@ function setupResize() {
     const canvas = $('canvas');
     const viewport = $('viewport');
     const apply = () => {
-        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const fullRatio = Math.min(window.devicePixelRatio || 1, 2);
+        const ratio = retro ? Math.min(fullRatio, RETRO_HEIGHT / Math.max(1, viewport.clientHeight)) : fullRatio;
+        canvas.classList.toggle('retro', retro);
         const width = Math.max(1, Math.round(viewport.clientWidth * ratio));
         const height = Math.max(1, Math.round(viewport.clientHeight * ratio));
         if (canvas.width !== width || canvas.height !== height) {
@@ -582,12 +588,14 @@ async function onEngineReady(applySize) {
         clearFacePhoto: Module.cwrap('cd_clear_face_photo', null, []),
         setCamera: Module.cwrap('cd_set_camera', null, ['number', 'number', 'number', 'number']),
         resize: Module.cwrap('cd_resize', null, ['number', 'number']),
+        setRetro: Module.cwrap('cd_set_retro', null, ['number']),
         exportGlb: Module.cwrap('cd_export_glb', 'number', []),
         exportAtlasPng: Module.cwrap('cd_export_atlas_png', 'number', []),
         exportData: Module.cwrap('cd_export_data', 'number', []),
         triangleCount: Module.cwrap('cd_triangle_count', 'number', []),
     };
     window.characterDesigner = { api, getConfig: () => structuredClone(config) };
+    api.setRetro(retro ? 1 : 0);
     applySize();
     api.setConfig(JSON.stringify(config));
     if (config.usePhotoFace && faceDataUrl) {
@@ -609,6 +617,20 @@ function start() {
     setupOrbit();
     const applySize = setupResize();
     applySize();
+
+    const retroToggle = $('retro-toggle');
+    retroToggle.setAttribute('aria-pressed', String(retro));
+    retroToggle.addEventListener('click', () => {
+        retro = !retro;
+        retroToggle.setAttribute('aria-pressed', String(retro));
+        try {
+            localStorage.setItem(STORAGE_RETRO, retro ? 'on' : 'off');
+        } catch {
+            // Storage can be full or disabled; the toggle still works for this session.
+        }
+        if (api) api.setRetro(retro ? 1 : 0);
+        applySize();
+    });
 
     $('randomize').addEventListener('click', randomize);
     $('export-glb').addEventListener('click', exportGlb);

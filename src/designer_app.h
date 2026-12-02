@@ -1,5 +1,6 @@
 #pragma once
 #include "character_config.h"
+#include "face_shape.h"
 #include "texture_atlas.h"
 #include "ecs/core/game_application.h"
 #include "primitive/mat4.h"
@@ -35,26 +36,31 @@ class DesignerApp final : public GameApplication
     void ClearFacePhoto();
     void SetCamera(const OrbitCamera &camera);
     void Resize(const Int32 width, const Int32 height);
+    void SetRetro(const Bool enabled);
     UInt32 ExportGlb();
     UInt32 ExportAtlasPng();
     const UInt8 *GetExportData() const;
     UInt32 GetTriangleCount() const;
     std::string GetConfigJson() const;
+    std::string GetFaceShapeJson() const;
 
     void RenderScene();
 
   private:
     void RebuildCharacter();
+    FaceShape GetActiveFaceShape() const;
     void UploadAtlas(const TextureAtlas &atlas);
     void UpdateCamera();
     void CreateEnvironment();
 
     CharacterConfig config;
     FacePhoto facePhoto;
+    FaceShape photoFaceShape;
     OrbitCamera orbit;
     Int32 viewportWidth = 960;
     Int32 viewportHeight = 720;
     Bool readyNotified = false;
+    Bool retro = true;
     UInt32 triangleCount = 0;
 
     resource::Mesh *characterMesh = nullptr;

@@ -11,6 +11,9 @@ constexpr Int32 FACE_REGION_INSET = 2;
 constexpr Int32 PALETTE_ORIGIN_X = 256;
 constexpr Int32 PALETTE_CELL_SIZE = 32;
 constexpr Int32 PALETTE_COLUMNS = 8;
+// PS1 style face texture: blocks of FACE_PIXEL_SIZE atlas pixels (a 64 x 64 face) in 15 bit colour.
+constexpr Int32 FACE_PIXEL_SIZE = 4;
+constexpr Int32 COLOR_LEVELS = 31;
 
 struct FacePhoto
 {
