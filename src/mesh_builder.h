@@ -27,6 +27,9 @@ enum class ColorSlot : UInt8
     GOLD,
     LEATHER,
     EYE,
+    // Darker and lighter strands of the hair from the face scan pictures.
+    HAIR_DARK,
+    HAIR_LIGHT,
     COUNT
 };
 

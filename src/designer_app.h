@@ -48,6 +48,10 @@ class DesignerApp final : public GameApplication
     // Stores one view of the face (FaceView); null pixels clear it. UpdateFace scans the stored
     // views and rebuilds the head.
     void SetFaceView(const Int32 view, const UInt8 *rgba, const Int32 width, const Int32 height);
+    // Stores the head picture of a view (the view zoomed out so the whole head and hair are on
+    // it, see HEAD_VIEW_SCALE); null pixels clear it. Used by UpdateFace for the head shape and
+    // the hair.
+    void SetHeadView(const Int32 view, const UInt8 *rgba, const Int32 width, const Int32 height);
     // Landmark dots placed by hand on a view (u, v pairs on its photo): the front takes 7 (left
     // eye, right eye, nose, mouth, chin, left ear, right ear), a side view 4 (eye, nose tip,
     // mouth, chin). Any other count clears them, so the view's landmarks are detected again.
@@ -75,6 +79,7 @@ class DesignerApp final : public GameApplication
 
     CharacterConfig config;
     std::array<FacePhoto, static_cast<size_t>(FaceView::COUNT)> faceViews;
+    std::array<FacePhoto, static_cast<size_t>(FaceView::COUNT)> headViews;
     FacePhoto facePhoto; // the front view, clipped to the face
     FaceShape photoFaceShape;
     FrontDots frontDots;

@@ -7,6 +7,11 @@ const EYE_LINE = 0.45;
 const MOUTH_LINE = 0.7;
 // Side views look to the right with the nose tip near this line.
 const PROFILE_NOSE_X = 0.74;
+// Head pictures: each view zoomed out by this much around its anchor and not cut to the face,
+// so the engine can trace the whole head with its hair (HEAD_VIEW_SCALE in face_scan.h).
+const HEAD_SCALE = 0.5;
+// The head pictures have twice the resolution of the views, for the spikes and strands of hair.
+const HEAD_SIZE = 512;
 const PREVIEW_DELAY_MS = 90;
 // How close (in picture pixels of the 256 x 256 output) a pointer has to be to grab a dot.
 const DOT_GRAB_RADIUS = 14;
@@ -44,9 +49,9 @@ function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
-function newCanvas() {
+function newCanvas(size = OUTPUT_SIZE) {
     const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = OUTPUT_SIZE;
+    canvas.width = canvas.height = size;
     return canvas;
 }
 
@@ -69,6 +74,8 @@ export class FaceCapture {
         this.previewContext = this.preview.getContext('2d');
         this.work = newCanvas();
         this.workContext = this.work.getContext('2d', { willReadFrequently: true });
+        this.headWork = newCanvas(HEAD_SIZE);
+        this.headWorkContext = this.headWork.getContext('2d', { willReadFrequently: true });
         this.stream = null;
         this.cameraRequest = 0;
         this.facingMode = 'user';
@@ -79,6 +86,7 @@ export class FaceCapture {
         this.views = {};
         for (const view of FACE_VIEWS) {
             const canvas = newCanvas();
+            const headCanvas = newCanvas(HEAD_SIZE);
             this.views[view.id] = {
                 ...view,
                 source: null,
@@ -86,6 +94,9 @@ export class FaceCapture {
                 canvas,
                 context: canvas.getContext('2d', { willReadFrequently: true }),
                 rgba: null,
+                headCanvas,
+                headContext: headCanvas.getContext('2d', { willReadFrequently: true }),
+                headRgba: null,
                 thumb: null,
                 // Dots where the engine's scan found the landmarks: [[u, v], ...] or null.
                 detected: null,
@@ -207,7 +218,7 @@ export class FaceCapture {
     }
 
     // Pictures saved from an earlier session (aligned outputs, no source): { front: {rgba,
-    // width, height}, right: ..., left: ... }.
+    // width, height, dots, head}, right: ..., left: ... }; head is the head picture or null.
     setSavedViews(saved) {
         for (const view of FACE_VIEWS) {
             const entry = this.views[view.id];
@@ -215,12 +226,19 @@ export class FaceCapture {
             entry.source = null;
             entry.state = this.defaultState(view);
             entry.rgba = null;
+            entry.headRgba = null;
             entry.context.clearRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
+            entry.headContext.clearRect(0, 0, HEAD_SIZE, HEAD_SIZE);
             entry.detected = null;
             if (picture) {
                 const image = new ImageData(new Uint8ClampedArray(picture.rgba), picture.width, picture.height);
                 entry.context.putImageData(image, 0, 0);
                 entry.rgba = new Uint8Array(picture.rgba);
+                if (picture.head) {
+                    const head = new ImageData(new Uint8ClampedArray(picture.head.rgba), picture.head.width, picture.head.height);
+                    entry.headContext.putImageData(head, 0, 0);
+                    entry.headRgba = new Uint8Array(picture.head.rgba);
+                }
                 // Without a source picture the dots are in output pixels.
                 if (picture.dots) entry.state.dots = toPairs(picture.dots).map(([u, v]) => [u * OUTPUT_SIZE, v * OUTPUT_SIZE]);
             }
@@ -375,8 +393,10 @@ export class FaceCapture {
         const view = this.view;
         view.source = null;
         view.rgba = null;
+        view.headRgba = null;
         view.state = this.defaultState(view);
         view.context.clearRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
+        view.headContext.clearRect(0, 0, HEAD_SIZE, HEAD_SIZE);
         this.updateTab(view);
         this.schedulePreview();
         this.showCameraStep();
@@ -482,32 +502,47 @@ export class FaceCapture {
 
     // Draws the view's source with its adjustments into the view's 256x256 canvas. The front
     // view is masked to the face oval; side views keep their background, which the engine
-    // traces the head outline against.
+    // traces the head outline against. The head picture is the same view zoomed out by
+    // HEAD_SCALE around the view's anchor and never masked, for the head outline and the hair.
     renderView(view) {
         if (!view.source) return;
-        const context = this.workContext;
-        const size = OUTPUT_SIZE;
+        const masked = view.id === 'front';
+        const image = this.drawSource(view, 1, this.workContext, OUTPUT_SIZE);
+        this.adjustColors(image.data, OUTPUT_SIZE, view.state, masked ? this.faceOval(view) : null);
+        view.context.putImageData(image, 0, 0);
+        view.rgba = new Uint8Array(image.data.buffer.slice(0));
+
+        const head = this.drawSource(view, HEAD_SCALE, this.headWorkContext, HEAD_SIZE);
+        this.adjustColors(head.data, HEAD_SIZE, view.state, null);
+        view.headContext.putImageData(head, 0, 0);
+        view.headRgba = new Uint8Array(head.data.buffer.slice(0));
+    }
+
+    // The source placed like renderView places it, then zoomed by `zoom` around the anchor (the
+    // middle of the output, at the face centre line for the front), drawn at `size` pixels.
+    drawSource(view, zoom, context, size) {
         const state = view.state;
         context.setTransform(1, 0, 0, 1, 0, 0);
         context.clearRect(0, 0, size, size);
-        const scale = view.baseScale * state.zoom;
+        const resolution = size / OUTPUT_SIZE;
+        const scale = view.baseScale * state.zoom * zoom * resolution;
         const centerY = view.id === 'front' ? FACE_CENTER_Y : 0.5;
-        context.translate(size / 2 + state.offsetX, size * centerY + state.offsetY);
+        context.translate(size / 2 + state.offsetX * zoom * resolution, size * centerY + state.offsetY * zoom * resolution);
         context.rotate((state.rotate * Math.PI) / 180);
         context.scale(state.mirror ? -scale : scale, scale);
         context.drawImage(view.source.image, -view.source.width / 2, -view.source.height / 2);
         context.setTransform(1, 0, 0, 1, 0, 0);
+        return context.getImageData(0, 0, size, size);
+    }
 
-        const image = context.getImageData(0, 0, size, size);
-        const data = image.data;
+    // Brightness, contrast, saturation and warmth of the view, and with an oval the face mask.
+    adjustColors(data, size, state, oval) {
         const contrast = 1 + state.contrast;
         const brightness = state.brightness * 255;
         const saturation = 1 + state.saturation;
         const warmth = state.warmth * 60;
-        const masked = view.id === 'front';
-        const oval = this.faceOval(view);
-        const ovalCos = Math.cos(-oval.angle);
-        const ovalSin = Math.sin(-oval.angle);
+        const ovalCos = oval ? Math.cos(-oval.angle) : 1;
+        const ovalSin = oval ? Math.sin(-oval.angle) : 0;
 
         for (let y = 0; y < size; y++) {
             for (let x = 0; x < size; x++) {
@@ -522,7 +557,7 @@ export class FaceCapture {
                 data[i] = clamp(luma + (r - luma) * saturation, 0, 255);
                 data[i + 1] = clamp(luma + (g - luma) * saturation, 0, 255);
                 data[i + 2] = clamp(luma + (b - luma) * saturation, 0, 255);
-                if (masked) {
+                if (oval) {
                     const du = (x + 0.5) / size - oval.cx;
                     const dv = (y + 0.5) / size - oval.cy;
                     const u = (ovalCos * du - ovalSin * dv) / oval.rx;
@@ -532,8 +567,6 @@ export class FaceCapture {
                 }
             }
         }
-        view.context.putImageData(image, 0, 0);
-        view.rgba = new Uint8Array(data.buffer.slice(0));
     }
 
     render() {
@@ -812,14 +845,16 @@ export class FaceCapture {
         return { r: Math.round(r / count), g: Math.round(g / count), b: Math.round(b / count) };
     }
 
-    // { front, right, left }: each { rgba, width, height } or null, plus skinHex for the body
+    // { front, right, left }: each { rgba, width, height, dots, head } or null (head: the head
+    // picture { rgba, width, height } or null), plus skinHex for the body
     // when the front picture's skin colour is to be used.
     collect() {
         const result = {};
         for (const view of FACE_VIEWS) {
             const entry = this.views[view.id];
+            const head = entry.headRgba ? { rgba: entry.headRgba, width: HEAD_SIZE, height: HEAD_SIZE } : null;
             result[view.id] = entry.rgba
-                ? { rgba: entry.rgba, width: OUTPUT_SIZE, height: OUTPUT_SIZE, canvas: entry.canvas, dots: this.dotValues(entry) }
+                ? { rgba: entry.rgba, width: OUTPUT_SIZE, height: OUTPUT_SIZE, canvas: entry.canvas, dots: this.dotValues(entry), head }
                 : null;
         }
         const front = this.views.front;
@@ -839,7 +874,13 @@ export class FaceCapture {
     apply() {
         const views = this.collect();
         for (const view of FACE_VIEWS) {
-            if (views[view.id]) views[view.id].dataUrl = this.views[view.id].canvas.toDataURL('image/png');
+            const picture = views[view.id];
+            if (!picture) continue;
+            picture.dataUrl = this.views[view.id].canvas.toDataURL('image/png');
+            // WebP keeps the larger head pictures small enough for localStorage and, unlike JPEG,
+            // keeps the transparent area outside the photo (the head scan skips it). Browsers
+            // without a WebP encoder give PNG.
+            if (picture.head) picture.head.dataUrl = this.views[view.id].headCanvas.toDataURL('image/webp', 0.9);
         }
         this.hide();
         this.onApply(views);
@@ -853,13 +894,15 @@ function toPairs(values) {
     return pairs;
 }
 
-export async function decodeFaceDataUrl(dataUrl) {
+// Decodes a saved picture: a view (OUTPUT_SIZE) or, with `head`, a head picture (HEAD_SIZE).
+export async function decodeFaceDataUrl(dataUrl, head = false) {
+    const size = head ? HEAD_SIZE : OUTPUT_SIZE;
     const image = new Image();
     image.src = dataUrl;
     await image.decode();
-    const canvas = newCanvas();
+    const canvas = newCanvas(size);
     const context = canvas.getContext('2d', { willReadFrequently: true });
-    context.drawImage(image, 0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
-    const data = context.getImageData(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);
-    return { rgba: new Uint8Array(data.data.buffer.slice(0)), width: OUTPUT_SIZE, height: OUTPUT_SIZE };
+    context.drawImage(image, 0, 0, size, size);
+    const data = context.getImageData(0, 0, size, size);
+    return { rgba: new Uint8Array(data.data.buffer.slice(0)), width: size, height: size };
 }

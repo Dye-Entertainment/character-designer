@@ -39,6 +39,18 @@ WEB_EXPORT void cd_set_face_view(const Int32 view, const UInt8 *rgba, const Int3
     }
 }
 
+// view: as cd_set_face_view. The head picture of the view: the same picture zoomed out by
+// HEAD_VIEW_SCALE (face_scan.h) and not cut to the face, so the head outline and the hair can be
+// traced. A null pointer clears it. Call cd_update_face afterwards.
+WEB_EXPORT void cd_set_head_view(const Int32 view, const UInt8 *rgba, const Int32 width,
+                                 const Int32 height)
+{
+    if (auto *app = DesignerApp::GetInstance())
+    {
+        app->SetHeadView(view, rgba, width, height);
+    }
+}
+
 // Landmark dots placed by hand on a view: `count` (u, v) pairs, see DesignerApp::SetFaceDots.
 // A count of 0 clears them. Call cd_update_face afterwards.
 WEB_EXPORT void cd_set_face_dots(const Int32 view, const Float *values, const Int32 count)
@@ -134,3 +146,4 @@ WEB_EXPORT char *cd_get_face_shape()
     return result;
 }
 }
+

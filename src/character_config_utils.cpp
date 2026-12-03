@@ -11,9 +11,7 @@
 
 namespace
 {
-constexpr std::array<std::string_view, 9> HAIR_NAMES{
-    "bald", "buzz", "short", "spiky", "bob", "long", "ponytail", "mohawk", "afro"
-};
+constexpr std::array<std::string_view, 4> HAIR_NAMES{"bald", "buzz", "short", "scan"};
 constexpr std::array<std::string_view, 4> FACIAL_HAIR_NAMES{"none", "mustache", "goatee", "beard"};
 constexpr std::array<std::string_view, 6> TOP_NAMES{
     "none", "tshirt", "longsleeve", "tanktop", "hoodie", "jacket"

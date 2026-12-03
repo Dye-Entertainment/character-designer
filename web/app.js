@@ -8,6 +8,9 @@ const STORAGE_FACE_SIDES = 'character-designer.face-sides.v1';
 // Landmark dots placed by hand in the face scan (CHAR-4): { front, right, left }, each
 // [u, v, ...] or null.
 const STORAGE_FACE_DOTS = 'character-designer.face-dots.v1';
+// Head pictures of the face scan views (CHAR-5): { front, right, left } data URLs of each view
+// zoomed out so the whole head and hair are on it, for the head outline and the hair.
+const STORAGE_FACE_HEADS = 'character-designer.face-heads.v1';
 const STORAGE_RETRO = 'character-designer.retro.v1';
 // Height in pixels of the low resolution PS1 style render, scaled up with nearest filtering.
 const RETRO_HEIGHT = 300;
@@ -77,7 +80,7 @@ const TABS = [
 
 const OPTIONS = {
     facialHair: [['none', 'None'], ['mustache', 'Mustache'], ['goatee', 'Goatee'], ['beard', 'Beard']],
-    hair: [['bald', 'Bald'], ['buzz', 'Buzz'], ['short', 'Short'], ['spiky', 'Spiky'], ['bob', 'Bob'], ['long', 'Long'], ['ponytail', 'Ponytail'], ['mohawk', 'Mohawk'], ['afro', 'Afro']],
+    hair: [['bald', 'Bald'], ['buzz', 'Buzz'], ['short', 'Short'], ['scan', 'From face scan']],
     top: [['none', 'None'], ['tshirt', 'Polo shirt'], ['longsleeve', 'Long sleeve'], ['tanktop', 'Tank top'], ['hoodie', 'Hoodie'], ['jacket', 'Jacket']],
     bottom: [['pants', 'Pants'], ['shorts', 'Shorts'], ['skirt', 'Skirt'], ['underwear', 'Underwear']],
     shoes: [['shoes', 'Shoes'], ['sneakers', 'Sneakers'], ['boots', 'Boots'], ['barefoot', 'Barefoot']],
@@ -97,6 +100,7 @@ const MIN_DISTANCE = 0.7;
 let config = loadConfig();
 let faceDataUrls = loadFaceDataUrls();
 let faceDots = loadFaceDots();
+let faceHeadUrls = loadFaceHeadUrls();
 // Decoded pictures of the applied face views (what the engine has outside the face dialog).
 let appliedViews = { front: null, right: null, left: null };
 let retro = localStorage.getItem(STORAGE_RETRO) !== 'off';
@@ -127,6 +131,17 @@ function loadFaceDataUrls() {
     return { front: localStorage.getItem(STORAGE_FACE), right: sides.right || null, left: sides.left || null };
 }
 
+function loadFaceHeadUrls() {
+    try {
+        const heads = JSON.parse(localStorage.getItem(STORAGE_FACE_HEADS) || '{}') || {};
+        const url = (value) => (typeof value === 'string' && value.startsWith('data:image/') ? value : null);
+        return { front: url(heads.front), right: url(heads.right), left: url(heads.left) };
+    } catch {
+        localStorage.removeItem(STORAGE_FACE_HEADS);
+        return { front: null, right: null, left: null };
+    }
+}
+
 function loadFaceDots() {
     try {
         const dots = JSON.parse(localStorage.getItem(STORAGE_FACE_DOTS) || '{}') || {};
@@ -151,6 +166,11 @@ function saveFaceDataUrls() {
             localStorage.setItem(STORAGE_FACE_DOTS, JSON.stringify(faceDots));
         } else {
             localStorage.removeItem(STORAGE_FACE_DOTS);
+        }
+        if (faceHeadUrls.front || faceHeadUrls.right || faceHeadUrls.left) {
+            localStorage.setItem(STORAGE_FACE_HEADS, JSON.stringify(faceHeadUrls));
+        } else {
+            localStorage.removeItem(STORAGE_FACE_HEADS);
         }
     } catch {
         // Storage can be full or disabled; the face still works for this session.
@@ -333,7 +353,9 @@ function faceCard() {
                 config.usePhotoFace = false;
                 faceDataUrls = { front: null, right: null, left: null };
                 faceDots = { front: null, right: null, left: null };
+                faceHeadUrls = { front: null, right: null, left: null };
                 appliedViews = { front: null, right: null, left: null };
+                if (config.hair === 'scan') config.hair = 'short';
                 saveFaceDataUrls();
                 faceCapture.setSavedViews(appliedViews);
                 if (api) api.clearFacePhoto();
@@ -378,6 +400,7 @@ function renderTab() {
         body.append(
             section('Style', optionGroup('hair', OPTIONS.hair)),
             section('Color', swatchGroup('hairColor', HAIR)),
+            el('p', { class: 'info', text: 'From face scan builds the hair from the outline of your head on the face scan pictures (take them against a plain wall). Bald, buzz and short are painted on the head.' }),
         );
         break;
     case 'top':
@@ -459,7 +482,8 @@ function randomize() {
     config.height = +(0.88 + Math.random() * 0.24).toFixed(2);
     config.build = +(0.8 + Math.random() * 0.45).toFixed(2);
     config.headSize = +(0.9 + Math.random() * 0.25).toFixed(2);
-    config.hair = pick(values('hair'));
+    // Hair from the face scan stays; the others are painted styles.
+    if (config.hair !== 'scan') config.hair = pick(values('hair').filter((value) => value !== 'scan'));
     config.facialHair = Math.random() < 0.25 ? pick(['mustache', 'goatee', 'beard']) : 'none';
     config.top = pick(['tshirt', 'tshirt', 'longsleeve', 'tanktop', 'hoodie', 'jacket']);
     config.bottom = pick(['pants', 'pants', 'shorts', 'skirt']);
@@ -468,7 +492,7 @@ function randomize() {
     for (const [key] of OPTIONS.accessories) config.accessories[key] = Math.random() < 0.18;
     if (config.accessories.glasses && config.accessories.sunglasses) config.accessories.glasses = false;
     if (!config.usePhotoFace) config.skinColor = pick(SKIN.slice(0, 7));
-    config.hairColor = pick(HAIR);
+    if (config.hair !== 'scan') config.hairColor = pick(HAIR);
     config.eyeColor = pick(EYES);
     config.topColor = pick(CLOTH);
     config.topSecondaryColor = pick(CLOTH);
@@ -514,23 +538,29 @@ function exportPng() {
     download(readExport(size), 'character_texture.png', 'image/png');
 }
 
-// Sends the face views ({ front, right, left }, each { rgba, width, height, dots } or null;
-// dots are the hand placed landmarks [u, v, ...] or null) to the engine, which scans them and
+// Copies a picture ({ rgba, width, height } or null to clear) into the engine with `setter`.
+function sendPicture(setter, engineView, picture) {
+    if (!picture) {
+        setter(engineView, 0, 0, 0);
+        return;
+    }
+    const bytes = picture.width * picture.height * 4;
+    const pointer = Module._malloc(bytes);
+    Module.HEAPU8.set(picture.rgba.subarray(0, bytes), pointer);
+    setter(engineView, pointer, picture.width, picture.height);
+    Module._free(pointer);
+}
+
+// Sends the face views ({ front, right, left }, each { rgba, width, height, dots, head } or
+// null; dots are the hand placed landmarks [u, v, ...] or null, head the head picture) to the engine, which scans them and
 // rebuilds the head.
 function sendFaceViews(views) {
     if (!api) return;
     for (const view of FACE_VIEWS) {
         const picture = views[view.id];
         sendFaceDots(view.engine, picture ? picture.dots : null);
-        if (!picture) {
-            api.setFaceView(view.engine, 0, 0, 0);
-            continue;
-        }
-        const bytes = picture.width * picture.height * 4;
-        const pointer = Module._malloc(bytes);
-        Module.HEAPU8.set(picture.rgba.subarray(0, bytes), pointer);
-        api.setFaceView(view.engine, pointer, picture.width, picture.height);
-        Module._free(pointer);
+        sendPicture(api.setFaceView, view.engine, picture);
+        sendPicture(api.setHeadView, view.engine, picture ? picture.head : null);
     }
     api.updateFace();
     faceCapture.setDetected(readFaceShape().dots);
@@ -578,10 +608,31 @@ function describeFaceScan(views) {
         lines.push(`Side: nose ${percent(shape.noseDepth)}, brow ${millimetres(shape.browForward)}, lips ${millimetres(shape.lipForward)}, chin ${millimetres(shape.chinForward)}, head length ${percent(shape.headLength)}.`);
         if (shape.sideViews < sides) lines.push('The face outline was found in only one of the side views.');
     }
+    const head = shape.head;
+    if (head && head.hair) {
+        const height = Math.round(Math.max(0, head.hairHeight) * shape.unitMm);
+        lines.push(`Head outline found: the head and hair are built from it (hair up to ${height} mm above the head).`);
+    } else if (head) {
+        lines.push('Head outline found, but no hair on it: hair from the scan is left off.');
+    } else if (views.front || sides > 0) {
+        lines.push('No head outline found: for the hair and the head shape, take the pictures against a plain wall with the whole head in view.');
+    }
     return lines.join(' ');
 }
 
 let faceDialogSkin = null;
+let faceDialogHair = null;
+
+// After a scan: hair found on the pictures becomes the hair style "From face scan" in its colour;
+// without it the hair the dialog was opened with comes back. Returns true when the config changed.
+function applyScannedHair() {
+    const head = readFaceShape().head;
+    const hair = head && head.hair ? { hair: 'scan', hairColor: head.hairColor } : faceDialogHair;
+    if (!hair || (hair.hair === config.hair && hair.hairColor === config.hairColor)) return false;
+    config.hair = hair.hair;
+    config.hairColor = hair.hairColor;
+    return true;
+}
 
 function moveCanvas(host) {
     const canvas = $('canvas');
@@ -596,6 +647,7 @@ const FACE_PREVIEW_DISTANCE = 0.85;
 
 function openFaceCapture() {
     faceDialogSkin = config.skinColor;
+    faceDialogHair = { hair: config.hair, hairColor: config.hairColor };
     faceCapture.open('front');
     moveCanvas($('face-head-preview'));
     setView('face');
@@ -621,10 +673,12 @@ const faceCapture = new FaceCapture({
             api.setConfig(JSON.stringify(config));
         }
         sendFaceViews(views);
+        if (applyScannedHair()) api.setConfig(JSON.stringify(config));
         faceCapture.showScanResult(describeFaceScan(views));
     },
     onCancel: () => {
         config.skinColor = faceDialogSkin ?? config.skinColor;
+        if (faceDialogHair) Object.assign(config, faceDialogHair);
         if (api) {
             api.setConfig(JSON.stringify(config));
             sendFaceViews(appliedViews);
@@ -637,13 +691,17 @@ const faceCapture = new FaceCapture({
             const picture = views[view.id];
             faceDataUrls[view.id] = picture ? picture.dataUrl : null;
             faceDots[view.id] = picture ? picture.dots : null;
-            appliedViews[view.id] = picture ? { rgba: picture.rgba, width: picture.width, height: picture.height, dots: picture.dots } : null;
+            faceHeadUrls[view.id] = picture && picture.head ? picture.head.dataUrl : null;
+            appliedViews[view.id] = picture
+                ? { rgba: picture.rgba, width: picture.width, height: picture.height, dots: picture.dots, head: picture.head }
+                : null;
         }
         saveFaceDataUrls();
         config.usePhotoFace = hasFaceViews();
         if (views.skinHex) config.skinColor = views.skinHex;
-        pushConfig();
         sendFaceViews(appliedViews);
+        applyScannedHair();
+        pushConfig();
         closeFaceDialog();
         activeTab = 'face';
         renderTabs();
@@ -761,6 +819,7 @@ async function onEngineReady(applySize) {
     api = {
         setConfig: Module.cwrap('cd_set_config', 'number', ['string']),
         setFaceView: Module.cwrap('cd_set_face_view', null, ['number', 'number', 'number', 'number']),
+        setHeadView: Module.cwrap('cd_set_head_view', null, ['number', 'number', 'number', 'number']),
         setFaceDots: Module.cwrap('cd_set_face_dots', null, ['number', 'number', 'number']),
         updateFace: Module.cwrap('cd_update_face', null, []),
         getFaceShape: Module.cwrap('cd_get_face_shape', 'number', []),
@@ -781,7 +840,8 @@ async function onEngineReady(applySize) {
         try {
             for (const view of FACE_VIEWS) {
                 const url = faceDataUrls[view.id];
-                appliedViews[view.id] = url ? { ...(await decodeFaceDataUrl(url)), dots: faceDots[view.id] } : null;
+                const head = url && faceHeadUrls[view.id] ? await decodeFaceDataUrl(faceHeadUrls[view.id], true) : null;
+                appliedViews[view.id] = url ? { ...(await decodeFaceDataUrl(url)), dots: faceDots[view.id], head } : null;
             }
             faceCapture.setSavedViews(appliedViews);
             sendFaceViews(appliedViews);

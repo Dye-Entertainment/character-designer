@@ -3,6 +3,7 @@
 #include "texture_atlas.h"
 
 #include "compiled/warning_off.h"
+#include <array>
 #include <vector>
 #include "compiled/warning_on.h"
 
@@ -28,6 +29,23 @@ constexpr Float PROFILE_MOUTH_V = 0.7f;
 // Returns false when no face outline can be found.
 Bool ScanFaceProfile(const FacePhoto &photo, FaceProfile &profile,
                      const SideDots &dots = SideDots{});
+
+// Head pictures: the aligned views of the web face capture zoomed out by HEAD_VIEW_SCALE around
+// (0.5, the view's anchor), not cut to the face, so the whole head and its hair are on them.
+constexpr Float HEAD_VIEW_SCALE = 0.5f;
+constexpr Float FRONT_HEAD_ANCHOR_V = 0.52f;
+constexpr Float SIDE_HEAD_ANCHOR_V = 0.5f;
+
+// Finds the head on a head picture: the background (taken from the top of the picture, which
+// has to be plain) is flood filled from the borders, and the head is what is left joined to the
+// face, down to `bottom` eye-to-mouth heights below the eyes (so shoulders and anything they
+// touch are left out). Pixels much darker than the skin at `skin` (points in the view's plane,
+// see HeadSilhouette) are hair. origin_u/origin_v/unit_v give the eyes and the eye-to-mouth
+// height on the picture (0..1). Returns false without a usable outline (busy background, head
+// cut off at the top).
+Bool ScanHeadPicture(const FacePhoto &picture, const Float origin_u, const Float origin_v,
+                     const Float unit_v, const std::vector<std::array<Float, 2>> &skin,
+                     const Float bottom, HeadSilhouette &silhouette);
 
 // Finds the brow, the top of the nose, the nose tip, the lips and the chin on a profile.
 ProfileFeatures ExtractProfileFeatures(const FaceProfile &profile);

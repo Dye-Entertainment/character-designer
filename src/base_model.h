@@ -83,6 +83,13 @@ struct BaseFaceLandmarks
     Float profileEyeY = 0.0f;
     Float profileUnit = 0.06f;
     ProfileFeatures profile;
+    // The outline itself (front and back of each row), and the half width of each row (the
+    // head seen from the front), in the same rows and units.
+    FaceProfile outline;
+    Float halfWidth[PROFILE_ROWS] = {};
+    Bool hasHalfWidth[PROFILE_ROWS] = {};
+    // Highest point of the head, in eye-to-mouth heights above the eyes.
+    Float top = 2.0f;
 };
 
 struct BaseTexel
@@ -112,6 +119,12 @@ struct BaseModel
 
 // Loads the base character from the preloaded resources the first time it is called.
 const BaseModel &GetBaseModel();
+
+// Moves a point of the base head to the shape of the scanned face (face widths and depths), in
+// the base character's own size. DeformBasePoint is ScaleHeadPoint(FitHeadPoint(...)) for the
+// head; the hair built from the pictures is made between the two.
+FVec3 FitHeadPoint(const BaseModel &model, const FaceShape &face, const FVec3 &position);
+FVec3 ScaleHeadPoint(const BaseModel &model, const CharacterConfig &config, const FVec3 &position);
 
 // Moves a point of the base mesh (or a joint) to where it is for this character's height,
 // build and head size, and the face shape of a scanned photo.
