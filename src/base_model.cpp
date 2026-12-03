@@ -130,13 +130,18 @@ FVec3 FindHeadPoint(const BaseModel &model, const Float u, const Float v)
 }
 
 // Side outline of the head mesh: per row the front-most and back-most point of the slice
-// through the head at that height, the way a side view photo shows it.
-FaceProfile MeasureHeadProfile(const BaseModel &model, const Float eye_y, const Float unit)
+// through the head at that height, the way a side view photo shows it, and the half width of
+// the slice, the way a front photo shows it.
+FaceProfile MeasureHeadProfile(const BaseModel &model, const Float eye_y, const Float unit,
+                               Float half_width[PROFILE_ROWS], Bool has_half_width[PROFILE_ROWS])
 {
     FaceProfile profile;
     for (Int32 row = 0; row < PROFILE_ROWS; ++row)
     {
         const Float y = eye_y - (PROFILE_T0 + static_cast<Float>(row) * PROFILE_DT) * unit;
+        const size_t r = static_cast<size_t>(row);
+        half_width[r] = 0.0f;
+        has_half_width[r] = false;
         for (const BaseMeshPart &part : model.parts)
         {
             if (part.part != BasePart::HEAD)
@@ -153,12 +158,15 @@ FaceProfile MeasureHeadProfile(const BaseModel &model, const Float eye_y, const 
                     {
                         continue;
                     }
-                    const Float z = (a.z + (b.z - a.z) * (y - a.y) / (b.y - a.y)) / unit;
-                    const size_t r = static_cast<size_t>(row);
+                    const Float k = (y - a.y) / (b.y - a.y);
+                    const Float z = (a.z + (b.z - a.z) * k) / unit;
+                    const Float x = std::fabs(a.x + (b.x - a.x) * k) / unit;
                     profile.front[r] = profile.hasFront[r] ? std::max(profile.front[r], z) : z;
                     profile.back[r] = profile.hasBack[r] ? std::min(profile.back[r], z) : z;
                     profile.hasFront[r] = true;
                     profile.hasBack[r] = true;
+                    half_width[r] = std::max(half_width[r], x);
+                    has_half_width[r] = true;
                 }
             }
         }
@@ -276,8 +284,18 @@ Bool LoadBaseModel(BaseModel &model)
     face.hairline = FindHeadPoint(model, face.centerU, face.hairlineV);
     face.profileEyeY = (face.leftEye.y + face.rightEye.y) * 0.5f;
     face.profileUnit = std::max(face.profileEyeY - face.mouth.y, 0.02f);
-    face.profile =
-        ExtractProfileFeatures(MeasureHeadProfile(model, face.profileEyeY, face.profileUnit));
+    face.outline = MeasureHeadProfile(model, face.profileEyeY, face.profileUnit, face.halfWidth,
+                                      face.hasHalfWidth);
+    face.profile = ExtractProfileFeatures(face.outline);
+    Float top_y = face.profileEyeY;
+    for (const BaseMeshPart &part : model.parts)
+    {
+        for (const BaseVertex &vertex : part.vertices)
+        {
+            top_y = part.part == BasePart::HEAD ? std::max(top_y, vertex.position.y) : top_y;
+        }
+    }
+    face.top = (top_y - face.profileEyeY) / face.profileUnit;
     if (!face.profile.valid)
     {
         LOGERROR("The base model's face profile could not be measured; side views are ignored");
@@ -379,12 +397,30 @@ Float Bump(const Float t, const Float center, const Float half_width)
     return k * k;
 }
 
+// Value of a per row array (PROFILE_T0 + i * PROFILE_DT) at row t, linear between rows and
+// held at the ends; `fallback` where a row has no value.
+Float RowValue(const Float values[PROFILE_ROWS], const Bool *valid, const Float t,
+               const Float fallback)
+{
+    const Float position = std::clamp((t - PROFILE_T0) / PROFILE_DT, 0.0f,
+                                      static_cast<Float>(PROFILE_ROWS - 1));
+    const Int32 i0 = static_cast<Int32>(position);
+    const Int32 i1 = std::min(i0 + 1, PROFILE_ROWS - 1);
+    if (valid != nullptr && (!valid[i0] || !valid[i1]))
+    {
+        return fallback;
+    }
+    const Float k = position - static_cast<Float>(i0);
+    return values[i0] + (values[i1] - values[i0]) * k;
+}
+
 // Moves the face forward or back where the side views differ from the base character's
 // profile: the nose tip out or in, and the brow, lips and chin forward or back. A longer or
 // shorter head stretches the back of the skull.
 FVec3 ApplyFaceDepth(const BaseModel &model, const FaceShape &face, const FVec3 &position)
 {
-    if (face.sideViews == 0 || !model.face.profile.valid)
+    if ((face.sideViews == 0 && (face.head == nullptr || !face.head->hasBack)) ||
+        !model.face.profile.valid)
     {
         return position;
     }
@@ -399,22 +435,41 @@ FVec3 ApplyFaceDepth(const BaseModel &model, const FaceShape &face, const FVec3 
     const Float above_neck = SmoothStep(neck_y, neck_y + 0.015f, p.y);
     const Float front = SmoothStep(head.z + 0.04f, head.z + 0.08f, p.z) * above_neck;
 
-    // Nose: scale how far it stands out of the line from the top of the nose to the lips.
-    const Float span = std::max(base.lipsT, 0.5f);
-    const Float line = (base.sellion + (base.lips - base.sellion) * std::clamp(t / span, 0.0f, 1.0f)) * unit;
-    const Float nose_rows =
-        SmoothStep(0.05f, 0.3f, t) * (1.0f - SmoothStep(base.noseT + 0.08f, base.noseT + 0.2f, t));
-    const Float nose = nose_rows * (1.0f - SmoothStep(0.012f, 0.03f, x)) * front;
-    Float dz = std::max(0.0f, p.z - line) * (face.noseDepth - 1.0f) * nose;
+    Float dz = 0.0f;
+    if (face.head != nullptr && face.head->hasProfile)
+    {
+        // The whole profile of the pictures: each row of the face moves by how much further
+        // forward the pictures' outline is there, most on the outline itself and fading out
+        // behind it, so the nose moves but not the cheeks beside it.
+        const Float outline = RowValue(lm.outline.front, lm.outline.hasFront, t, p.z / unit) * unit;
+        const Float behind = std::max(0.0f, outline - p.z);
+        const Float weight = (1.0f - SmoothStep(0.0f, 0.45f * unit, behind)) * front;
+        dz = RowValue(face.head->profileShift, nullptr, t, 0.0f) * unit * weight;
+    }
+    else
+    {
+        // Nose: scale how far it stands out of the line from the top of the nose to the lips.
+        const Float span = std::max(base.lipsT, 0.5f);
+        const Float line = (base.sellion + (base.lips - base.sellion) * std::clamp(t / span, 0.0f, 1.0f)) * unit;
+        const Float nose_rows =
+            SmoothStep(0.05f, 0.3f, t) * (1.0f - SmoothStep(base.noseT + 0.08f, base.noseT + 0.2f, t));
+        const Float nose = nose_rows * (1.0f - SmoothStep(0.012f, 0.03f, x)) * front;
+        dz = std::max(0.0f, p.z - line) * (face.noseDepth - 1.0f) * nose;
 
-    dz += face.browForward * unit * Bump(t, base.browT, 0.35f) * (1.0f - SmoothStep(0.05f, 0.08f, x)) * front;
-    dz += face.lipForward * unit * Bump(t, base.lipsT, 0.3f) * (1.0f - SmoothStep(0.03f, 0.05f, x)) * front;
-    dz += face.chinForward * unit * Bump(t, base.chinT, 0.45f) * (1.0f - SmoothStep(0.035f, 0.07f, x)) * front;
+        dz += face.browForward * unit * Bump(t, base.browT, 0.35f) * (1.0f - SmoothStep(0.05f, 0.08f, x)) * front;
+        dz += face.lipForward * unit * Bump(t, base.lipsT, 0.3f) * (1.0f - SmoothStep(0.03f, 0.05f, x)) * front;
+        dz += face.chinForward * unit * Bump(t, base.chinT, 0.45f) * (1.0f - SmoothStep(0.035f, 0.07f, x)) * front;
+    }
     p.z += dz;
 
     if (p.z < head.z)
     {
-        const Float stretch = 1.0f + (face.headLength - 1.0f) * above_neck;
+        // The back of the head: row by row from the side outlines, or as a whole from the
+        // head length.
+        const Float length = face.head != nullptr && face.head->hasBack
+                                 ? RowValue(face.head->backStretch, nullptr, t, 1.0f)
+                                 : face.headLength;
+        const Float stretch = 1.0f + (length - 1.0f) * above_neck;
         p.z = head.z + (p.z - head.z) * stretch;
     }
     return p;
@@ -504,6 +559,43 @@ const BaseModel &GetBaseModel()
     return model;
 }
 
+FVec3 FitHeadPoint(const BaseModel &model, const FaceShape &face, const FVec3 &position)
+{
+    const BaseFaceLandmarks &lm = model.face;
+    FVec3 p = position;
+    if (face.head != nullptr && face.head->craniumScale != 1.0f)
+    {
+        // The skull above the forehead, as high as the pictures' (HeadScan::craniumScale).
+        const Float up = (p.y - lm.profileEyeY) / lm.profileUnit;
+        if (up > CRANIUM_BASE)
+        {
+            p.y = lm.profileEyeY +
+                  (CRANIUM_BASE + (up - CRANIUM_BASE) * face.head->craniumScale) * lm.profileUnit;
+        }
+    }
+    // Face shape: the depths from the side views, then widen or narrow the head rows.
+    p = ApplyFaceDepth(model, face, p);
+    if (face.head != nullptr && face.head->hasWidths)
+    {
+        // The width of each row of the front outline, over the whole head.
+        const Float t = (lm.profileEyeY - p.y) / lm.profileUnit;
+        const Float neck_y = BaseJoint(model, JointId::NECK).y;
+        const Float above_neck = SmoothStep(neck_y, neck_y + 0.015f, position.y);
+        p.x *= 1.0f + (RowValue(face.head->widthScale, nullptr, t, 1.0f) - 1.0f) * above_neck;
+        return p;
+    }
+    // Most at the front of the face.
+    const Float frontness = SmoothStep(-0.04f, 0.06f, p.z);
+    p.x *= 1.0f + (FaceWidthAt(model, face, p.y) - 1.0f) * frontness;
+    return p;
+}
+
+FVec3 ScaleHeadPoint(const BaseModel &model, const CharacterConfig &config, const FVec3 &position)
+{
+    const FVec3 pivot = BaseJoint(model, JointId::HEAD);
+    return (pivot + (position - pivot) * config.headSize) * config.height;
+}
+
 FVec3 DeformBasePoint(
     const BaseModel &model, const BasePart part, const FVec3 &position,
     const CharacterConfig &config, const FaceShape &face
@@ -516,16 +608,7 @@ FVec3 DeformBasePoint(
     switch (part)
     {
     case BasePart::HEAD:
-    {
-        // Face shape: the depths from the side views, then widen or narrow the face rows,
-        // most at the front of the face.
-        p = ApplyFaceDepth(model, face, p);
-        const Float frontness = SmoothStep(-0.04f, 0.06f, p.z);
-        p.x *= 1.0f + (FaceWidthAt(model, face, p.y) - 1.0f) * frontness;
-        const FVec3 pivot = BaseJoint(model, JointId::HEAD);
-        p = pivot + (p - pivot) * config.headSize;
-        break;
-    }
+        return ScaleHeadPoint(model, config, FitHeadPoint(model, face, p));
     case BasePart::TORSO:
     {
         const Float center_z = BaseJoint(model, JointId::SPINE).z;

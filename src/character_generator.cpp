@@ -252,49 +252,47 @@ void AddClothing(BuildContext &context)
     }
 }
 
-// The hair is fitted to the deformed head and body (hair_builder.cpp).
+// The hair of the face scan pictures, built on the head fitted to the scan (hair_builder.cpp).
 void AddHair(BuildContext &context)
 {
+    const BaseModel &model = context.model;
+    const BaseFaceLandmarks &lm = model.face;
     HairFit fit;
-    const size_t part_count = std::min(context.parts.size(), context.model.parts.size());
-    for (size_t index = 0; index < part_count; ++index)
+    fit.scan = context.face.head.get();
+    fit.eyeY = lm.profileEyeY;
+    fit.unit = lm.profileUnit;
+    fit.sellionZ = lm.profile.sellion * lm.profileUnit;
+    // Above the eyes, halfway between the front and the back of the head.
+    const Float t = -0.6f;
+    const size_t row = static_cast<size_t>(std::lround((t - PROFILE_T0) / PROFILE_DT));
+    const Float middle = lm.outline.hasFront[row] && lm.outline.hasBack[row]
+                             ? (lm.outline.front[row] + lm.outline.back[row]) * 0.5f * lm.profileUnit
+                             : JointPosition(context, JointId::HEAD).z;
+    fit.origin = FVec3(0.0f, lm.profileEyeY - t * lm.profileUnit, middle);
+    if (fit.scan != nullptr && context.config.hair == HairStyle::SCAN)
     {
-        const DeformedPart &deformed = context.parts[index];
-        std::vector<SurfaceTriangle> *target = deformed.part == BasePart::HEAD    ? &fit.head
-                                               : deformed.part == BasePart::TORSO ? &fit.body
-                                                                                  : nullptr;
-        if (target == nullptr)
+        for (const BaseMeshPart &part : model.parts)
         {
-            continue;
-        }
-        const BaseMeshPart &part = context.model.parts[index];
-        const std::vector<UInt32> &triangles = part.triangles;
-        for (size_t i = 0; i + 2 < triangles.size(); i += 3)
-        {
-            const UInt32 a = triangles[i];
-            const UInt32 b = triangles[i + 1];
-            const UInt32 c = triangles[i + 2];
-            target->push_back({deformed.positions[a], deformed.positions[b], deformed.positions[c]});
-            if (target == &fit.head)
+            if (part.part != BasePart::HEAD)
             {
-                fit.headUV.push_back({part.vertices[a].uv, part.vertices[b].uv, part.vertices[c].uv});
+                continue;
+            }
+            for (size_t i = 0; i + 2 < part.triangles.size(); i += 3)
+            {
+                SurfaceTriangle triangle;
+                for (size_t k = 0; k < 3; ++k)
+                {
+                    triangle[k] = FitHeadPoint(model, context.face,
+                                               part.vertices[part.triangles[i + k]].position);
+                }
+                fit.head.push_back(triangle);
             }
         }
     }
-    const BaseModel &model = context.model;
-    fit.isHair = [&model](const FVec2 &uv)
-    {
-        const Int32 x = static_cast<Int32>(uv.x * static_cast<Float>(model.textureWidth));
-        const Int32 y = static_cast<Int32>(uv.y * static_cast<Float>(model.textureHeight));
-        return model.GetTexel(x, y).region == TextureRegion::HAIR;
-    };
-    const BaseFaceLandmarks &lm = context.model.face;
-    fit.brow = Deform(context, BasePart::HEAD, lm.brow);
-    fit.eyes = Deform(context, BasePart::HEAD, lm.bridge);
-    fit.mouth = Deform(context, BasePart::HEAD, lm.mouth);
-    fit.chin = Deform(context, BasePart::HEAD, lm.chin);
-    fit.hairline = Deform(context, BasePart::HEAD, lm.hairline);
-    context.hairScale = AddHairMesh(context.mesh, context.config, context.metrics, fit);
+    const CharacterConfig &config = context.config;
+    fit.toCharacter = [&model, &config](const FVec3 &p) { return ScaleHeadPoint(model, config, p); };
+    fit.skinAt = [&model](const FVec3 &p) { return GetBaseSkinWeights(model, BasePart::HEAD, p); };
+    context.hairScale = AddHairMesh(context.mesh, context.config, fit);
 }
 
 void AddHat(BuildContext &context)

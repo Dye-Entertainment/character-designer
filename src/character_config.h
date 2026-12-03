@@ -1,17 +1,14 @@
 #pragma once
 #include "platform/types.h"
 
+// Bald, buzz and short are painted on the base character's head. SCAN is the hair of the face
+// scan pictures (hair_builder.cpp); without them it is painted like SHORT.
 enum class HairStyle : UInt8
 {
     BALD,
     BUZZ,
     SHORT,
-    SPIKY,
-    BOB,
-    LONG,
-    PONYTAIL,
-    MOHAWK,
-    AFRO
+    SCAN
 };
 
 enum class FacialHairStyle : UInt8

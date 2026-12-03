@@ -720,9 +720,22 @@ class ProfileSegmenter final
         }
         // Cheek patches between the ear and the nose, for photos on a busy background.
         hasSkin = scanner.SampleSkin(cheeks);
+        if (plain && !cheeks.empty())
+        {
+            FindHead(scanner.ToX(cheeks.front()[0]), scanner.ToY(cheeks.front()[1]));
+        }
     }
 
     Bool IsHead(const Int32 x, const Int32 y) const
+    {
+        if (!head.empty())
+        {
+            return head[static_cast<size_t>(y) * photo.width + x] != 0;
+        }
+        return IsHeadColor(x, y);
+    }
+
+    Bool IsHeadColor(const Int32 x, const Int32 y) const
     {
         const UInt8 *pixel = Pixel(x, y);
         if (pixel[3] < 128)
@@ -775,8 +788,44 @@ class ProfileSegmenter final
         return &photo.rgba[(static_cast<size_t>(y) * photo.width + x) * 4];
     }
 
+    // On a plain background the head is only what is joined to the cheek, so things that are
+    // not background but not the head either (a picture frame, the border of a reference
+    // sheet, a neighbouring head) are not taken for its outline.
+    void FindHead(const Int32 seed_x, const Int32 seed_y)
+    {
+        if (!IsHeadColor(seed_x, seed_y))
+        {
+            return;
+        }
+        head.assign(static_cast<size_t>(photo.width) * photo.height, 0);
+        std::vector<Int32> stack{seed_y * photo.width + seed_x};
+        head[static_cast<size_t>(stack.back())] = 1;
+        while (!stack.empty())
+        {
+            const Int32 i = stack.back();
+            stack.pop_back();
+            const Int32 x = i % photo.width;
+            const Int32 y = i / photo.width;
+            const Int32 neighbours[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+            for (const auto &n : neighbours)
+            {
+                if (n[0] < 0 || n[1] < 0 || n[0] >= photo.width || n[1] >= photo.height)
+                {
+                    continue;
+                }
+                const size_t j = static_cast<size_t>(n[1]) * photo.width + n[0];
+                if (head[j] == 0 && IsHeadColor(n[0], n[1]))
+                {
+                    head[j] = 1;
+                    stack.push_back(static_cast<Int32>(j));
+                }
+            }
+        }
+    }
+
     const FacePhoto &photo;
     PhotoScanner scanner;
+    std::vector<UInt8> head;
     Float background[3] = {};
     Float threshold = 40.0f;
     Bool plain = false;
@@ -946,6 +995,7 @@ ProfileFeatures ExtractProfileFeatures(const FaceProfile &profile)
 
     features.browT = ProfileRowT(brow);
     features.brow = profile.front[brow];
+    features.sellionT = ProfileRowT(sellion);
     features.sellion = profile.front[sellion];
     features.noseT = ProfileRowT(nose);
     features.noseTip = profile.front[nose];
@@ -1036,4 +1086,359 @@ void ApplySideViews(FaceShape &shape, const std::vector<ProfileFeatures> &views,
     {
         shape.headLength = std::clamp(length / lengths / base.length, 0.9f, 1.12f);
     }
+}
+
+namespace
+{
+// Background of a head picture: colours whose distance to the background colour is below
+// max(HEAD_BACKGROUND_MIN, deviation * HEAD_BACKGROUND_DEVIATIONS).
+constexpr Float HEAD_BACKGROUND_MIN = 30.0f;
+constexpr Float HEAD_BACKGROUND_DEVIATIONS = 3.5f;
+// Parts of the head outline thinner than about twice this (E) are spikes and strands of hair.
+constexpr Float SOLID_RADIUS = 0.12f;
+// Strands of hair darker or lighter than these fractions of the median of the hair are shaded.
+constexpr Float HAIR_DARK_SHADE = 0.75f;
+constexpr Float HAIR_LIGHT_SHADE = 1.4f;
+// Hair is darker than this fraction of the skin's brightness.
+constexpr Float HAIR_DARKNESS = 0.62f;
+
+// Erodes (every pixel of the square around is set) or dilates (any is) an image of set (not 0)
+// and unset pixels over a square of 2 * radius + 1 pixels, as a pass along the rows and one
+// along the columns. Returns 0/1.
+std::vector<UInt8> Morph(const std::vector<UInt8> &image, const Int32 width, const Int32 height,
+                         const Int32 radius, const Bool dilate)
+{
+    auto pass = [&](const std::vector<UInt8> &source, const Bool along_rows)
+    {
+        std::vector<UInt8> result(source.size(), 0);
+        for (Int32 y = 0; y < height; ++y)
+        {
+            for (Int32 x = 0; x < width; ++x)
+            {
+                const Int32 center = along_rows ? x : y;
+                const Int32 size = along_rows ? width : height;
+                Bool value = !dilate;
+                for (Int32 k = std::max(0, center - radius); k <= std::min(size - 1, center + radius); ++k)
+                {
+                    const Bool set = source[along_rows ? static_cast<size_t>(y) * width + k
+                                                       : static_cast<size_t>(k) * width + x] != 0;
+                    if (set == dilate)
+                    {
+                        value = dilate;
+                        break;
+                    }
+                }
+                result[static_cast<size_t>(y) * width + x] = value ? 1 : 0;
+            }
+        }
+        return result;
+    };
+    return pass(pass(image, true), false);
+}
+
+Float Median(std::vector<Float> &values)
+{
+    if (values.empty())
+    {
+        return 0.0f;
+    }
+    const auto middle = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
+    std::nth_element(values.begin(), middle, values.end());
+    return *middle;
+}
+} // namespace
+
+Bool ScanHeadPicture(const FacePhoto &picture, const Float origin_u, const Float origin_v,
+                     const Float unit_v, const std::vector<std::array<Float, 2>> &skin,
+                     const Float bottom, HeadSilhouette &silhouette)
+{
+    silhouette = HeadSilhouette{};
+    if (!IsValidPhoto(picture) || unit_v <= 0.0f)
+    {
+        return false;
+    }
+    const Int32 width = picture.width;
+    const Int32 height = picture.height;
+    const size_t count = static_cast<size_t>(width) * height;
+    auto pixel = [&picture, width](const Int32 x, const Int32 y)
+    { return &picture.rgba[(static_cast<size_t>(y) * width + x) * 4]; };
+    silhouette.width = width;
+    silhouette.height = height;
+    silhouette.originX = origin_u * width;
+    silhouette.originY = origin_v * height;
+    silhouette.pixelsPerUnit = unit_v * height;
+    const Float ppu = silhouette.pixelsPerUnit;
+
+    // Rows below `bottom` (the neck and shoulders) are left out, so the head does not join the
+    // picture's edges through the shoulders.
+    const Int32 last_row = std::clamp(static_cast<Int32>(silhouette.originY + bottom * ppu), 1, height - 1);
+
+    // Background colour: the most common colour above the shoulders (a plain wall around the
+    // head), refined to the median of the colours near it.
+    constexpr Int32 BINS = 8;
+    std::vector<Int32> histogram(BINS * BINS * BINS, 0);
+    auto bin_of = [](const UInt8 *p)
+    { return (p[0] * BINS / 256 * BINS + p[1] * BINS / 256) * BINS + p[2] * BINS / 256; };
+    for (Int32 y = 0; y <= last_row; ++y)
+    {
+        for (Int32 x = 0; x < width; ++x)
+        {
+            const UInt8 *p = pixel(x, y);
+            histogram[static_cast<size_t>(p[3] >= 128 ? bin_of(p) : 0)] += p[3] >= 128 ? 1 : 0;
+        }
+    }
+    const Int32 mode = static_cast<Int32>(
+        std::max_element(histogram.begin(), histogram.end()) - histogram.begin()
+    );
+    const Float bin_size = 256.0f / BINS;
+    const Float mode_color[3] = {(static_cast<Float>(mode / (BINS * BINS)) + 0.5f) * bin_size,
+                                 (static_cast<Float>(mode / BINS % BINS) + 0.5f) * bin_size,
+                                 (static_cast<Float>(mode % BINS) + 0.5f) * bin_size};
+    std::vector<Float> channels[3];
+    for (Int32 y = 0; y <= last_row; ++y)
+    {
+        for (Int32 x = 0; x < width; ++x)
+        {
+            const UInt8 *p = pixel(x, y);
+            Float distance = 0.0f;
+            for (Int32 c = 0; c < 3; ++c)
+            {
+                distance += (p[c] - mode_color[c]) * (p[c] - mode_color[c]);
+            }
+            if (p[3] >= 128 && distance < bin_size * bin_size * 2.0f)
+            {
+                for (Int32 c = 0; c < 3; ++c)
+                {
+                    channels[c].push_back(p[c]);
+                }
+            }
+        }
+    }
+    if (channels[0].size() < static_cast<size_t>(width) * 4)
+    {
+        return false;
+    }
+    Float background[3];
+    Float deviation = 0.0f;
+    for (Int32 c = 0; c < 3; ++c)
+    {
+        background[c] = Median(channels[c]);
+        std::vector<Float> spread;
+        spread.reserve(channels[c].size());
+        for (const Float value : channels[c])
+        {
+            spread.push_back(std::fabs(value - background[c]));
+        }
+        deviation += Median(spread) * 1.4826f / 3.0f;
+    }
+    const Float threshold = std::max(HEAD_BACKGROUND_MIN, deviation * HEAD_BACKGROUND_DEVIATIONS);
+    std::vector<UInt8> state(count, 0); // 0 unknown, 1 background, 2 head
+    auto is_background = [&](const Int32 x, const Int32 y)
+    {
+        if (y > last_row)
+        {
+            return true;
+        }
+        const UInt8 *p = pixel(x, y);
+        if (p[3] < 128)
+        {
+            return true;
+        }
+        Float distance = 0.0f;
+        for (Int32 c = 0; c < 3; ++c)
+        {
+            const Float d = p[c] - background[c];
+            distance += d * d;
+        }
+        return std::sqrt(distance) < threshold;
+    };
+
+    // Flood fill the background from the borders.
+    std::vector<Int32> stack;
+    auto push_background = [&](const Int32 x, const Int32 y)
+    {
+        const size_t i = static_cast<size_t>(y) * width + x;
+        if (state[i] == 0 && is_background(x, y))
+        {
+            state[i] = 1;
+            stack.push_back(static_cast<Int32>(i));
+        }
+    };
+    for (Int32 x = 0; x < width; ++x)
+    {
+        push_background(x, 0);
+        push_background(x, height - 1);
+    }
+    for (Int32 y = 0; y < height; ++y)
+    {
+        push_background(0, y);
+        push_background(width - 1, y);
+    }
+    while (!stack.empty())
+    {
+        const Int32 i = stack.back();
+        stack.pop_back();
+        const Int32 x = i % width;
+        const Int32 y = i / width;
+        if (x > 0) push_background(x - 1, y);
+        if (x + 1 < width) push_background(x + 1, y);
+        if (y > 0) push_background(x, y - 1);
+        if (y + 1 < height) push_background(x, y + 1);
+    }
+
+    // The head: everything else joined to the face (the pixel nearest the origin that is not
+    // background).
+    Int32 seed = -1;
+    Float seed_distance = 1e9f;
+    for (Int32 y = std::max(0, static_cast<Int32>(silhouette.originY - ppu));
+         y <= std::min(last_row, static_cast<Int32>(silhouette.originY + ppu)); ++y)
+    {
+        for (Int32 x = std::max(0, static_cast<Int32>(silhouette.originX - ppu));
+             x < std::min(width, static_cast<Int32>(silhouette.originX + ppu)); ++x)
+        {
+            const Float dx = x - silhouette.originX;
+            const Float dy = y - silhouette.originY;
+            const Float distance = dx * dx + dy * dy;
+            if (state[static_cast<size_t>(y) * width + x] == 0 && distance < seed_distance)
+            {
+                seed_distance = distance;
+                seed = y * width + x;
+            }
+        }
+    }
+    if (seed < 0)
+    {
+        return false;
+    }
+    silhouette.mask.assign(count, 0);
+    state[static_cast<size_t>(seed)] = 2;
+    stack.push_back(seed);
+    Int32 top = height;
+    Int32 top_edge_pixels = 0;
+    Int32 area = 0;
+    while (!stack.empty())
+    {
+        const Int32 i = stack.back();
+        stack.pop_back();
+        silhouette.mask[static_cast<size_t>(i)] = 1;
+        ++area;
+        const Int32 x = i % width;
+        const Int32 y = i / width;
+        top = std::min(top, y);
+        top_edge_pixels += y == 0 ? 1 : 0;
+        const Int32 neighbours[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+        for (const auto &n : neighbours)
+        {
+            if (n[0] < 0 || n[1] < 0 || n[0] >= width || n[1] > last_row)
+            {
+                continue;
+            }
+            const size_t j = static_cast<size_t>(n[1]) * width + n[0];
+            if (state[j] == 0)
+            {
+                state[j] = 2;
+                stack.push_back(static_cast<Int32>(j));
+            }
+        }
+    }
+    // A head cut off at the top of the picture has no known top; one that does not reach above
+    // the brows is not a head; one that fills most of the picture is the background (not plain
+    // enough to tell the head from it).
+    if (top_edge_pixels > width / 20 || silhouette.originY - static_cast<Float>(top) < ppu * 0.8f ||
+        area * 2 > width * (last_row + 1))
+    {
+        silhouette.mask.clear();
+        return false;
+    }
+
+    // Hair: much darker than the skin, as the majority of a 5 x 5 neighbourhood.
+    std::vector<Float> lumas;
+    for (const auto &point : skin)
+    {
+        const Int32 cx = static_cast<Int32>(silhouette.originX + point[0] * ppu);
+        const Int32 cy = static_cast<Int32>(silhouette.originY - point[1] * ppu);
+        for (Int32 y = cy - 3; y <= cy + 3; ++y)
+        {
+            for (Int32 x = cx - 3; x <= cx + 3; ++x)
+            {
+                if (x >= 0 && y >= 0 && x < width && y < height &&
+                    silhouette.mask[static_cast<size_t>(y) * width + x] != 0)
+                {
+                    const UInt8 *p = pixel(x, y);
+                    lumas.push_back(0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]);
+                }
+            }
+        }
+    }
+    const Float skin_luma = lumas.size() >= MIN_SKIN_SAMPLES ? Median(lumas) : 0.0f;
+    if (skin_luma > 20.0f)
+    {
+        std::vector<UInt8> dark(count, 0);
+        for (size_t i = 0; i < count; ++i)
+        {
+            const UInt8 *p = &picture.rgba[i * 4];
+            dark[i] = silhouette.mask[i] != 0 &&
+                      0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2] < skin_luma * HAIR_DARKNESS;
+        }
+        for (Int32 y = 0; y < height; ++y)
+        {
+            for (Int32 x = 0; x < width; ++x)
+            {
+                const size_t i = static_cast<size_t>(y) * width + x;
+                if (silhouette.mask[i] == 0)
+                {
+                    continue;
+                }
+                Int32 votes = 0;
+                Int32 total = 0;
+                for (Int32 dy = -2; dy <= 2; ++dy)
+                {
+                    for (Int32 dx = -2; dx <= 2; ++dx)
+                    {
+                        const Int32 nx = x + dx;
+                        const Int32 ny = y + dy;
+                        if (nx < 0 || ny < 0 || nx >= width || ny >= height ||
+                            silhouette.mask[static_cast<size_t>(ny) * width + nx] == 0)
+                        {
+                            continue;
+                        }
+                        votes += dark[static_cast<size_t>(ny) * width + nx];
+                        ++total;
+                    }
+                }
+                if (votes * 2 > total)
+                {
+                    silhouette.mask[i] = 2;
+                }
+            }
+        }
+    }
+    // Light and dark strands: against the median brightness of the hair.
+    silhouette.shade.assign(count, 1);
+    std::vector<Float> hair_lumas;
+    auto luma_at = [&picture](const size_t i)
+    { return 0.299f * picture.rgba[i * 4] + 0.587f * picture.rgba[i * 4 + 1] + 0.114f * picture.rgba[i * 4 + 2]; };
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (silhouette.mask[i] == 2)
+        {
+            hair_lumas.push_back(luma_at(i));
+        }
+    }
+    const Float hair_luma = Median(hair_lumas);
+    for (size_t i = 0; i < count && hair_luma > 0.0f; ++i)
+    {
+        if (silhouette.mask[i] == 2)
+        {
+            const Float luma = luma_at(i);
+            silhouette.shade[i] = luma < hair_luma * HAIR_DARK_SHADE ? 0 : luma > hair_luma * HAIR_LIGHT_SHADE ? 2 : 1;
+        }
+    }
+
+    // The head without the thin parts: an opening (erode, then dilate) of the mask.
+    const Int32 radius = std::max(2, static_cast<Int32>(std::lround(SOLID_RADIUS * ppu)));
+    silhouette.solid = Morph(Morph(silhouette.mask, width, height, radius, false), width, height,
+                             radius, true);
+    silhouette.valid = true;
+    return true;
 }

@@ -3,6 +3,7 @@
 #include "base_model.h"
 #include "character_generator.h"
 #include "face_scan.h"
+#include "head_scan.h"
 #include "glb_writer.h"
 #include "mesh_builder_utils.h"
 #include "texture_atlas_utils.h"
@@ -291,6 +292,27 @@ void DesignerApp::SetFacePhoto(const UInt8 *rgba, const Int32 width, const Int32
     UpdateFace();
 }
 
+namespace
+{
+Bool StorePicture(FacePhoto &photo, const UInt8 *rgba, const Int32 width, const Int32 height)
+{
+    if (rgba == nullptr || width <= 0 || height <= 0)
+    {
+        photo = FacePhoto{};
+        return true;
+    }
+    if (width > 2048 || height > 2048)
+    {
+        LOGERROR("Invalid face photo %ix%i", width, height);
+        return false;
+    }
+    photo.width = width;
+    photo.height = height;
+    photo.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
+    return true;
+}
+} // namespace
+
 void DesignerApp::SetFaceView(const Int32 view, const UInt8 *rgba, const Int32 width,
                               const Int32 height)
 {
@@ -299,20 +321,18 @@ void DesignerApp::SetFaceView(const Int32 view, const UInt8 *rgba, const Int32 w
         LOGERROR("Invalid face view %i", view);
         return;
     }
-    FacePhoto &photo = faceViews[static_cast<size_t>(view)];
-    if (rgba == nullptr || width <= 0 || height <= 0)
+    StorePicture(faceViews[static_cast<size_t>(view)], rgba, width, height);
+}
+
+void DesignerApp::SetHeadView(const Int32 view, const UInt8 *rgba, const Int32 width,
+                              const Int32 height)
+{
+    if (view < 0 || view >= static_cast<Int32>(FaceView::COUNT))
     {
-        photo = FacePhoto{};
+        LOGERROR("Invalid face view %i", view);
         return;
     }
-    if (width > 2048 || height > 2048)
-    {
-        LOGERROR("Invalid face photo %ix%i", width, height);
-        return;
-    }
-    photo.width = width;
-    photo.height = height;
-    photo.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
+    StorePicture(headViews[static_cast<size_t>(view)], rgba, width, height);
 }
 
 void DesignerApp::SetFaceDots(const Int32 view, const Float *values, const Int32 count)
@@ -356,6 +376,7 @@ void DesignerApp::UpdateFace()
     }
 
     std::vector<ProfileFeatures> sides;
+    std::vector<HeadSideView> head_sides;
     Bool has_view = front.width > 0;
     for (const FaceView view : {FaceView::RIGHT_SIDE, FaceView::LEFT_SIDE})
     {
@@ -372,9 +393,16 @@ void DesignerApp::UpdateFace()
         {
             sideFeatures[index] = ExtractProfileFeatures(sideProfiles[index]);
             sides.push_back(sideFeatures[index]);
+            head_sides.push_back(
+                HeadSideView{&headViews[index], sideProfiles[index], sideFeatures[index]}
+            );
         }
     }
     ApplySideViews(photoFaceShape, sides, GetBaseModel().face.profile);
+    // The head outline and the hair, from the head pictures.
+    const FacePhoto &front_head = headViews[static_cast<size_t>(FaceView::FRONT)];
+    photoFaceShape.head = BuildHeadScan(GetBaseModel(), photoFaceShape,
+                                        front.width > 0 ? &front_head : nullptr, head_sides);
     config.usePhotoFace = has_view;
     RebuildCharacter();
 }
@@ -382,6 +410,10 @@ void DesignerApp::UpdateFace()
 void DesignerApp::ClearFacePhoto()
 {
     for (FacePhoto &view : faceViews)
+    {
+        view = FacePhoto{};
+    }
+    for (FacePhoto &view : headViews)
     {
         view = FacePhoto{};
     }
@@ -501,6 +533,28 @@ std::vector<DotPoint> SideDotsOf(const SideDots &dots, const FaceProfile &profil
     return {at(features.sellion - 0.35f, 0.0f), at(features.noseTip, features.noseT),
             at(features.lips, 1.0f), at(features.chin, features.chinT)};
 }
+// What the head pictures gave: "head" (outlines found: front, sides), whether the widths and
+// the profile come from them, and the hair (colour, and how far it reaches above the base
+// character's head, in eye-to-mouth heights).
+std::string HeadJson(const FaceShape &shape)
+{
+    const HeadScan *head = shape.head.get();
+    if (head == nullptr)
+    {
+        return "\"head\":null,";
+    }
+    char buffer[256];
+    std::snprintf(
+        buffer, sizeof(buffer),
+        "\"head\":{\"front\":%s,\"sides\":%i,\"widths\":%s,\"profile\":%s,\"hair\":%s,"
+        "\"hairColor\":\"#%02x%02x%02x\",\"hairHeight\":%.3f},",
+        head->front.valid ? "true" : "false", static_cast<Int32>(head->sides.size()),
+        head->hasWidths ? "true" : "false", head->hasProfile ? "true" : "false",
+        head->hasHair ? "true" : "false", head->hairColor[0], head->hairColor[1],
+        head->hairColor[2], head->hairHeight
+    );
+    return buffer;
+}
 } // namespace
 
 std::string DesignerApp::GetFaceShapeJson() const
@@ -527,7 +581,7 @@ std::string DesignerApp::GetFaceShapeJson() const
         dots.pop_back();
     }
     dots += "}";
-    char buffer[768];
+    char buffer[1024];
     std::snprintf(
         buffer, sizeof(buffer),
         "{\"browV\":%.3f,\"eyeV\":%.3f,\"eyeHalfSpacing\":%.3f,\"noseV\":%.3f,"
@@ -535,14 +589,15 @@ std::string DesignerApp::GetFaceShapeJson() const
         "\"foreheadWidth\":%.3f,\"cheekWidth\":%.3f,\"jawWidth\":%.3f,\"chinWidth\":%.3f,"
         "\"noseDepth\":%.3f,\"browForward\":%.3f,\"lipForward\":%.3f,\"chinForward\":%.3f,"
         "\"headLength\":%.3f,\"sideViews\":%i,\"unitMm\":%.2f,\"centerU\":%.3f,"
-        "\"eyeTilt\":%.3f,\"faceHalfWidth\":%.3f,\"manualDots\":%s,\"dots\":",
+        "\"eyeTilt\":%.3f,\"faceHalfWidth\":%.3f,\"manualDots\":%s,%s\"dots\":",
         shape.browV, shape.eyeV, shape.eyeHalfSpacing, shape.noseV, shape.noseHalfWidth,
         shape.mouthV, shape.mouthHalfWidth, shape.chinV, shape.foreheadWidth, shape.cheekWidth,
         shape.jawWidth, shape.chinWidth, shape.noseDepth, shape.browForward, shape.lipForward,
         shape.chinForward, shape.headLength, shape.sideViews,
         // Size of the side view offsets (eye-to-mouth heights) on this character, in mm.
         GetBaseModel().face.profileUnit * 1000.0f * config.height * config.headSize,
-        shape.centerU, shape.eyeTilt, shape.faceHalfWidth, shape.manualDots ? "true" : "false"
+        shape.centerU, shape.eyeTilt, shape.faceHalfWidth, shape.manualDots ? "true" : "false",
+        HeadJson(shape).c_str()
     );
     return buffer + dots + "}";
 }
@@ -551,3 +606,4 @@ std::string DesignerApp::GetConfigJson() const
 {
     return SerializeCharacterConfig(config);
 }
+

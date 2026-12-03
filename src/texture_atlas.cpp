@@ -140,6 +140,9 @@ std::array<Rgb, static_cast<size_t>(ColorSlot::COUNT)> GetSlotColors(const Chara
     set(ColorSlot::GOLD, Rgb{232.0f, 182.0f, 52.0f});
     set(ColorSlot::LEATHER, Rgb{96.0f, 62.0f, 38.0f});
     set(ColorSlot::EYE, ToRgb(config.eyeColor));
+    const Rgb hair = ToRgb(config.hairColor);
+    set(ColorSlot::HAIR_DARK, Scale(hair, 0.65f));
+    set(ColorSlot::HAIR_LIGHT, Mix(Scale(hair, 1.45f), Rgb{255.0f, 255.0f, 255.0f}, 0.06f));
     return colors;
 }
 
@@ -240,13 +243,14 @@ class BasePainter final
         switch (config.hair)
         {
         case HairStyle::BALD:
-        case HairStyle::MOHAWK: // shaved sides; the crest is a mesh
             return Scale(Recolor(color, TextureRegion::HAIR, skin, 0.15f), 0.9f);
         case HairStyle::BUZZ:
             return Recolor(color, TextureRegion::HAIR, Mix(hair, skin, 0.45f), 0.45f);
-        default:
+        case HairStyle::SHORT:
+        case HairStyle::SCAN: // under the hair mesh, and where the pictures show no hair
             return Recolor(color, TextureRegion::HAIR, hair, 0.8f);
         }
+        return Recolor(color, TextureRegion::HAIR, hair, 0.8f);
     }
 
     Rgb BareSkin(const Rgb &color, const TextureRegion region) const

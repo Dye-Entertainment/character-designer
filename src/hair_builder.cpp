@@ -11,44 +11,54 @@ namespace
 {
 constexpr Float PI = 3.14159265358979f;
 constexpr Float DEGREES = PI / 180.0f;
-// The cap is a grid of columns around the head (azimuth) and rows from the crown down to the
-// hairline (polar angle).
-constexpr Int32 CAP_COLUMNS = 18;
-constexpr Int32 CAP_ROWS = 5;
-constexpr Int32 CURTAIN_COLUMNS = 10;
-constexpr Int32 CURTAIN_ROWS = 4;
-// The hairline is searched down to this polar angle (from straight up).
-constexpr Float MAX_POLAR = 155.0f * DEGREES;
+// The shell is a grid of columns around the head (azimuth) and rows from the crown down to the
+// hairline (polar angle from straight up).
+constexpr Int32 COLUMNS = 40;
+constexpr Int32 ROWS = 12;
+// The hairline is searched down to this polar angle, in these steps.
+constexpr Float MAX_POLAR = 150.0f * DEGREES;
 constexpr Float POLAR_STEP = 3.0f * DEGREES;
+// Sizes in eye-to-mouth heights: the thinnest hair, how far the hairline edge stays off the
+// skull, the step of the search for the outline along a ray, the gaps (between spikes) it
+// steps over and how far out it looks.
+constexpr Float MIN_THICKNESS = 0.05f;
+constexpr Float EDGE_THICKNESS = 0.02f;
+constexpr Float HULL_STEP = 0.02f;
+constexpr Float HULL_GAP = 0.15f;
+constexpr Float HULL_REACH = 3.0f;
+// Where the hair is looked up on the pictures, outside the skull.
+constexpr Float ROOT_DEPTH = 0.04f;
+// Spikes of the hair outlines (FindSpikes), in eye-to-mouth heights: how far they reach out of
+// the outline without spikes (looked for in SPIKE_ANGLE_STEP steps around the head), how far
+// apart they are, how far inside the outline hair has to be, how wide they are at the base
+// (at most, at least, and against their length), how far they start inside the hair and how
+// long they have to be.
+constexpr Float SPIKE_PROMINENCE = 0.08f;
+constexpr Float SPIKE_ANGLE_STEP = 1.0f * DEGREES;
+constexpr Float SPIKE_SPACING = 0.15f;
+constexpr Float SPIKE_HAIR_DEPTH = 0.3f;
+constexpr Float SPIKE_RADIUS = 0.11f;
+constexpr Float MIN_SPIKE_RADIUS = 0.05f;
+constexpr Float SPIKE_WIDTH = 0.4f;
+constexpr Float SPIKE_SINK = 0.08f;
+constexpr Float MIN_SPIKE_LENGTH = 0.08f;
+// Front facing rays are looked up on the front picture, the others on the side views.
+constexpr Float FRONT_FACING = 0.5f;
 
-Float SmoothStep(const Float edge0, const Float edge1, const Float x)
+FVec3 Direction(const Float azimuth, const Float polar)
 {
-    const Float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-    return t * t * (3.0f - 2.0f * t);
+    return FVec3(std::sin(polar) * std::sin(azimuth), std::cos(polar),
+                 std::sin(polar) * std::cos(azimuth));
 }
 
-Float Mix(const Float a, const Float b, const Float t)
+// The farthest triangle a ray crosses (the outer surface, seen from inside); negative when it
+// crosses none.
+Float FarthestHit(const std::vector<SurfaceTriangle> &triangles, const FVec3 &origin,
+                  const FVec3 &direction)
 {
-    return a + (b - a) * t;
-}
-
-struct RayHit
-{
-    Float distance = -1.0f;
-    size_t triangle = 0;
-    Float u = 0.0f; // barycentric coordinates of the hit
-    Float v = 0.0f;
-};
-
-// The farthest triangle a ray crosses (the outer surface, seen from inside); a negative
-// distance when it crosses none.
-RayHit FarthestRayHit(const std::vector<SurfaceTriangle> &triangles, const FVec3 &origin,
-                      const FVec3 &direction)
-{
-    RayHit best;
-    for (size_t index = 0; index < triangles.size(); ++index)
+    Float best = -1.0f;
+    for (const SurfaceTriangle &triangle : triangles)
     {
-        const SurfaceTriangle &triangle = triangles[index];
         const FVec3 edge1 = triangle[1] - triangle[0];
         const FVec3 edge2 = triangle[2] - triangle[0];
         const FVec3 p = math::GetCrossProduct(direction, edge2);
@@ -70,664 +80,462 @@ RayHit FarthestRayHit(const std::vector<SurfaceTriangle> &triangles, const FVec3
         {
             continue;
         }
-        const Float distance = math::GetDotProduct(edge2, q) * inverse;
-        if (distance > best.distance)
-        {
-            best = RayHit{distance, index, u, v};
-        }
+        best = std::max(best, math::GetDotProduct(edge2, q) * inverse);
     }
     return best;
 }
 
-Float FarthestHit(const std::vector<SurfaceTriangle> &triangles, const FVec3 &origin,
-                  const FVec3 &direction)
-{
-    return FarthestRayHit(triangles, origin, direction).distance;
-}
-
-// A value that changes around the head: keys of (azimuth in degrees from the front, 0..180,
-// the same on both sides; value), linear in between.
-struct AngleKey
-{
-    Float angle;
-    Float value;
-};
-using AngleCurve = std::vector<AngleKey>;
-
-Float Evaluate(const AngleCurve &curve, const Float azimuth)
-{
-    const Float angle = std::fabs(azimuth) / DEGREES;
-    if (angle <= curve.front().angle)
-    {
-        return curve.front().value;
-    }
-    for (size_t i = 1; i < curve.size(); ++i)
-    {
-        if (angle <= curve[i].angle)
-        {
-            const Float t = (angle - curve[i - 1].angle) / (curve[i].angle - curve[i - 1].angle);
-            return Mix(curve[i - 1].value, curve[i].value, t);
-        }
-    }
-    return curve.back().value;
-}
-
-struct CapStyle
-{
-    AngleCurve hairline; // height (y) of the hairline around the head
-    Float thickness = 0.01f;
-    Float crownBoost = 0.0f; // extra thickness at the crown, as a fraction of `thickness`
-    Float edgeTaper = 0.6f;  // how much thinner the hair gets towards the hairline
-    Float roundness = 0.0f;  // 0 follows the skull, 1 is a ball around it (afro)
-    Float curtainFrom = 0.0f; // azimuth (radians) from which hair hangs down; 0 for none
-};
-
-struct CurtainStyle
-{
-    AngleCurve bottom; // height (y) of the ends
-    Float thickness = 0.01f;
-    Float flare = 0.1f; // how much wider the ends are than the top
-};
-
-class HairBuilder final
+class PhotoHair final
 {
   public:
-    HairBuilder(MeshBuilder &mesh, const BodyMetrics &metrics, const HairFit &fit)
-        : mesh(mesh), metrics(metrics), fit(fit), slotUV(GetSlotUV(ColorSlot::HAIR))
+    explicit PhotoHair(const HairFit &fit) : fit(fit), scan(*fit.scan)
     {
-        unit = std::max(fit.eyes.y - fit.chin.y, 0.03f);
-        origin = FVec3(0.0f, fit.eyes.y + 0.3f * unit, metrics.headCenter.z);
-    }
-
-    // Eye-to-chin height of the head, the size unit of the hair.
-    Float Unit() const
-    {
-        return unit;
-    }
-
-    FVec3 Origin() const
-    {
-        return origin;
-    }
-
-    static FVec3 Direction(const Float azimuth, const Float polar)
-    {
-        return FVec3(std::sin(polar) * std::sin(azimuth), std::cos(polar),
-                     std::sin(polar) * std::cos(azimuth));
-    }
-
-    // Distance from the origin (inside the skull) to the head surface; `fallback` when the ray
-    // leaves through an opening.
-    Float SurfaceDistance(const FVec3 &direction, const Float fallback) const
-    {
-        const Float distance = FarthestHit(fit.head, origin, direction);
-        return distance > 0.0f ? distance : fallback;
-    }
-
-    // Distance to the head surface at (azimuth, polar), the largest of a few rays around it, so
-    // the hair stays outside bumps of the head (the base character's own hair) between the
-    // rays of the hair grid.
-    Float EnvelopeDistance(const Float azimuth, const Float polar, const Float spread_azimuth,
-                           const Float spread_polar, const Float fallback) const
-    {
-        Float distance = SurfaceDistance(Direction(azimuth, polar), fallback);
-        const Float offsets[4][2] = {{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f}};
-        for (const auto &offset : offsets)
+        // Without a side view the depth of the hair is unknown; it is kept to the height the
+        // hair has on top of the head on the front picture.
+        reach = HULL_REACH * fit.unit;
+        if (scan.sides.empty())
         {
-            const Float p = std::max(polar + offset[1] * spread_polar, 0.0f);
-            const Float d = FarthestHit(
-                fit.head, origin, Direction(azimuth + offset[0] * spread_azimuth, p)
-            );
-            distance = std::max(distance, d);
+            const FVec3 up(0.0f, 1.0f, 0.0f);
+            reach = std::clamp(PlaneThickness(up, false), 0.1f * fit.unit, fit.unit);
         }
-        return distance;
     }
 
-    // Whether a ray from the origin meets the head in the base character's painted hair.
-    Bool IsHairAt(const RayHit &hit) const
+    // Distance from the origin to the skull along a ray.
+    Float Skull(const FVec3 &direction) const
     {
-        if (hit.distance <= 0.0f || !fit.isHair || hit.triangle >= fit.headUV.size())
+        const Float distance = FarthestHit(fit.head, fit.origin, direction);
+        return distance > 0.0f ? distance : fit.unit;
+    }
+
+    // How thick the hair is along a ray: each picture gives it in its own plane (the front
+    // picture across the head, the side views from the face to the back), as how far the
+    // outline is beyond the skull along the ray turned into that plane. They are blended by how
+    // much the ray faces the sides, the front and back, or up; on top, which both pictures see,
+    // the thinner one is taken (the hair between the spikes; the spikes are added on it).
+    // Blending, instead of taking the head that both outlines allow, keeps the hair from
+    // growing corners behind the ears, which no picture sees.
+    Float Thickness(const FVec3 &direction) const
+    {
+        const Bool has_front = scan.front.valid;
+        const Bool has_side = !scan.sides.empty();
+        if (!has_front || !has_side)
+        {
+            return PlaneThickness(direction, !has_front);
+        }
+        const Float wx = direction.x * direction.x;
+        const Float wy = direction.y * direction.y;
+        const Float wz = direction.z * direction.z;
+        const Float front = PlaneThickness(direction, false);
+        const Float side = PlaneThickness(direction, true);
+        const Float top = std::min(front, side);
+        return (wx * front + wz * side + wy * top) / std::max(wx + wy + wz, 1e-6f);
+    }
+
+    // Whether the pictures show hair at a point of the head.
+    Bool IsHair(const FVec3 &direction, const FVec3 &point) const
+    {
+        const FVec3 e = ToFrame(point);
+        if (scan.front.valid && (direction.z > FRONT_FACING || scan.sides.empty()))
+        {
+            return Majority(scan.front, e.x, e.y);
+        }
+        if (scan.sides.empty())
         {
             return false;
         }
-        const auto &uv = fit.headUV[hit.triangle];
-        const Float w = 1.0f - hit.u - hit.v;
-        return fit.isHair(FVec2{uv[0].x * w + uv[1].x * hit.u + uv[2].x * hit.v,
-                                uv[0].y * w + uv[1].y * hit.u + uv[2].y * hit.v});
+        // On a side view the point can be on the outline (at the back, the top); it is looked
+        // up a little inside, towards the middle of the head.
+        const FVec3 center = ToFrame(fit.origin);
+        Float dz = center.z - e.z;
+        Float dy = center.y - e.y;
+        const Float length = std::sqrt(dz * dz + dy * dy);
+        const Float inward = 3.0f / scan.sides.front().pixelsPerUnit;
+        dz = length > 1e-4f ? dz / length * inward : 0.0f;
+        dy = length > 1e-4f ? dy / length * inward : 0.0f;
+        for (const HeadSilhouette &side : scan.sides)
+        {
+            if (Majority(side, e.z + dz, e.y + dy))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
-    // Polar angle of the hairline at `azimuth`: where the head surface drops below the height
-    // y, or, if that is higher, below the base character's own painted hair (so that is
-    // always covered).
-    Float EdgeAngle(const Float azimuth, const Float y) const
+    // The shade of the hair at a point (HAIR_DARK, HAIR or HAIR_LIGHT), from the picture that
+    // sees it best, over the 3 x 3 pixels around it.
+    ColorSlot Shade(const FVec3 &point) const
     {
-        Float previous_polar = 0.0f;
-        Float previous_distance = SurfaceDistance(FVec3(0.0f, 1.0f, 0.0f), unit);
-        Float previous_y = origin.y + previous_distance;
-        Float height_edge = -1.0f;
-        Float hair_edge = 0.0f;
+        const FVec3 e = ToFrame(point);
+        const FVec3 direction = math::GetNormalized(point - fit.origin);
+        const Bool use_front = scan.front.valid && (direction.z > FRONT_FACING || scan.sides.empty());
+        const HeadSilhouette &view = use_front ? scan.front : scan.sides.front();
+        const Float across = use_front ? e.x : e.z;
+        const Float pixel = 1.0f / view.pixelsPerUnit;
+        Int32 total = 0;
+        for (Int32 dy = -1; dy <= 1; ++dy)
+        {
+            for (Int32 dx = -1; dx <= 1; ++dx)
+            {
+                total += view.ShadeAt(across + dx * pixel, e.y + dy * pixel);
+            }
+        }
+        return total <= 6 ? ColorSlot::HAIR_DARK : total >= 12 ? ColorSlot::HAIR_LIGHT : ColorSlot::HAIR;
+    }
+
+    // Polar angle where the hair ends at `azimuth` (0 when there is none on top).
+    Float Hairline(const Float azimuth) const
+    {
         Int32 misses = 0;
-        Bool in_hair = true;
-        for (Float polar = POLAR_STEP; polar <= MAX_POLAR; polar += POLAR_STEP)
+        Float previous = 0.0f;
+        for (Float polar = 0.0f; polar <= MAX_POLAR; polar += POLAR_STEP)
         {
+            // Looked up at the roots of the hair, just outside the skull: the ends can be
+            // beyond the outline of the other picture (hair swept forward or up).
             const FVec3 direction = Direction(azimuth, polar);
-            const RayHit hit = FarthestRayHit(fit.head, origin, direction);
-            const Float distance = hit.distance > 0.0f ? hit.distance : previous_distance;
-            const Float point_y = origin.y + direction.y * distance;
-            if (height_edge < 0.0f && point_y < y)
+            const Float r = Skull(direction) + ROOT_DEPTH * fit.unit;
+            if (IsHair(direction, fit.origin + direction * r))
             {
-                const Float t = (previous_y - y) / std::max(previous_y - point_y, 1e-6f);
-                height_edge = Mix(previous_polar, polar, std::clamp(t, 0.0f, 1.0f));
+                misses = 0;
+                previous = polar;
             }
-            // The painted hair ends at the first two samples in a row that are not hair.
-            if (in_hair)
+            else if (++misses == 2)
             {
-                if (IsHairAt(hit))
-                {
-                    hair_edge = polar + POLAR_STEP * 0.5f;
-                    misses = 0;
-                }
-                else if (++misses >= 2)
-                {
-                    in_hair = false;
-                }
-            }
-            if (height_edge >= 0.0f && !in_hair)
-            {
-                break;
-            }
-            previous_polar = polar;
-            previous_distance = distance;
-            previous_y = point_y;
-        }
-        return std::min(std::max(height_edge < 0.0f ? MAX_POLAR : height_edge, hair_edge),
-                        MAX_POLAR);
-    }
-
-    SurfacePoint Point(const FVec3 &position, const SkinWeights &skin) const
-    {
-        SurfacePoint point;
-        point.position = position;
-        point.uv = slotUV;
-        point.skin = skin;
-        return point;
-    }
-
-    SurfacePoint HeadPoint(const FVec3 &position) const
-    {
-        return Point(position, RigidSkin(JointId::HEAD));
-    }
-
-    // Hair below the head follows the chest, with a blend over the neck.
-    SurfacePoint HangingPoint(const FVec3 &position) const
-    {
-        const Float neck = metrics.neckBaseHeight;
-        const Float t = SmoothStep(neck + 0.5f * unit, neck - 0.1f * unit, position.y);
-        return Point(position, BlendSkin(JointId::HEAD, JointId::CHEST, t));
-    }
-
-    void Quad(const SurfacePoint &a, const SurfacePoint &b, const SurfacePoint &c,
-              const SurfacePoint &d, const FVec3 &facing)
-    {
-        AddTriangleFacing(mesh, a, b, c, facing);
-        AddTriangleFacing(mesh, a, c, d, facing);
-    }
-
-    // The hair over the skull, from the crown to the hairline, closed against the scalp along
-    // the hairline.
-    void AddCap(const CapStyle &style)
-    {
-        struct Column
-        {
-            Float azimuth = 0.0f;
-            Float edge = 0.0f;
-            std::array<Float, CAP_ROWS + 1> distance{};
-        };
-        std::array<Column, CAP_COLUMNS> columns;
-        constexpr Float SPREAD_AZIMUTH = PI / CAP_COLUMNS;
-        Float crown = SurfaceDistance(FVec3(0.0f, 1.0f, 0.0f), unit);
-        for (Int32 j = 0; j < 4; ++j)
-        {
-            const FVec3 near_crown = Direction(static_cast<Float>(j) * PI * 0.5f, 0.12f);
-            crown = std::max(crown, FarthestHit(fit.head, origin, near_crown));
-        }
-        Float mean = crown;
-        Int32 count = 1;
-        for (Int32 j = 0; j < CAP_COLUMNS; ++j)
-        {
-            Column &column = columns[static_cast<size_t>(j)];
-            column.azimuth = -PI + 2.0f * PI * (static_cast<Float>(j) + 0.5f) / CAP_COLUMNS;
-            column.edge = EdgeAngle(column.azimuth, Evaluate(style.hairline, column.azimuth));
-            column.distance[0] = crown;
-            const Float spread_polar = column.edge / CAP_ROWS * 0.5f;
-            for (Int32 i = 1; i <= CAP_ROWS; ++i)
-            {
-                const Float polar = column.edge * static_cast<Float>(i) / CAP_ROWS;
-                // The last row is at the hairline: nothing below it needs covering.
-                const Float spread = i == CAP_ROWS ? 0.0f : spread_polar;
-                column.distance[static_cast<size_t>(i)] = EnvelopeDistance(
-                    column.azimuth, polar, SPREAD_AZIMUTH, spread,
-                    column.distance[static_cast<size_t>(i - 1)]
-                );
-                mean += column.distance[static_cast<size_t>(i)];
-                ++count;
+                return polar < 2.5f * POLAR_STEP ? 0.0f : previous + POLAR_STEP * 0.5f;
             }
         }
-        mean /= static_cast<Float>(count);
-
-        auto position = [&](const Column &column, const Int32 row)
-        {
-            const Float f = static_cast<Float>(row) / CAP_ROWS;
-            const Float surface = column.distance[static_cast<size_t>(row)];
-            const Float rounded = std::max(surface, Mix(surface, mean, style.roundness));
-            // Where hair hangs down from the cap, the cap keeps its full thickness so it meets
-            // the hanging hair.
-            const Float hanging =
-                style.curtainFrom > 0.0f
-                    ? SmoothStep(style.curtainFrom - 0.3f, style.curtainFrom,
-                                 std::fabs(column.azimuth))
-                    : 0.0f;
-            const Float taper = style.edgeTaper * (1.0f - hanging) * SmoothStep(0.5f, 1.0f, f);
-            // A little clearance keeps the tips of the base character's own hair inside.
-            const Float thickness =
-                style.thickness * (1.0f + style.crownBoost * (1.0f - f)) * (1.0f - taper) +
-                0.015f * unit;
-            const FVec3 direction = Direction(column.azimuth, column.edge * f);
-            return origin + direction * (rounded + thickness);
-        };
-        auto lip = [&](const Column &column)
-        {
-            return origin + Direction(column.azimuth, column.edge) *
-                                (column.distance[CAP_ROWS] - 0.03f * unit);
-        };
-
-        const FVec3 apex = origin + FVec3(0.0f, 1.0f, 0.0f) *
-                                        (crown + style.thickness * (1.0f + style.crownBoost));
-        for (Int32 j = 0; j < CAP_COLUMNS; ++j)
-        {
-            const Column &a = columns[static_cast<size_t>(j)];
-            const Column &b = columns[static_cast<size_t>((j + 1) % CAP_COLUMNS)];
-            const FVec3 a1 = position(a, 1);
-            const FVec3 b1 = position(b, 1);
-            AddTriangleFacing(mesh, HeadPoint(apex), HeadPoint(a1), HeadPoint(b1),
-                              (apex + a1 + b1) / 3.0f - origin);
-            for (Int32 i = 1; i < CAP_ROWS; ++i)
-            {
-                const FVec3 p0 = position(a, i);
-                const FVec3 p1 = position(a, i + 1);
-                const FVec3 p2 = position(b, i + 1);
-                const FVec3 p3 = position(b, i);
-                Quad(HeadPoint(p0), HeadPoint(p1), HeadPoint(p2), HeadPoint(p3),
-                     (p0 + p1 + p2 + p3) / 4.0f - origin);
-            }
-            const FVec3 e0 = position(a, CAP_ROWS);
-            const FVec3 e1 = lip(a);
-            const FVec3 e2 = lip(b);
-            const FVec3 e3 = position(b, CAP_ROWS);
-            Quad(HeadPoint(e0), HeadPoint(e1), HeadPoint(e2), HeadPoint(e3),
-                 (e0 + e1 + e2 + e3) / 4.0f - origin);
-        }
+        return MAX_POLAR;
     }
 
-    // Hair hanging straight down from the hairline of the cap (at azimuths from `from` around
-    // the back to -`from`), lying on the neck, shoulders and back where it meets them.
-    void AddCurtain(const CapStyle &cap, const CurtainStyle &style)
+    FVec3 ToFrame(const FVec3 &p) const
     {
-        const Float from = cap.curtainFrom;
-        const Float span = 2.0f * (PI - from);
-        std::array<std::array<FVec3, CURTAIN_ROWS + 1>, CURTAIN_COLUMNS + 1> outer{};
-        std::array<std::array<FVec3, CURTAIN_ROWS + 1>, CURTAIN_COLUMNS + 1> inner{};
-        std::array<FVec3, CURTAIN_COLUMNS + 1> outward{};
-        for (Int32 c = 0; c <= CURTAIN_COLUMNS; ++c)
-        {
-            Float azimuth = from + span * static_cast<Float>(c) / CURTAIN_COLUMNS;
-            if (azimuth > PI)
-            {
-                azimuth -= 2.0f * PI;
-            }
-            const Float edge = EdgeAngle(azimuth, Evaluate(cap.hairline, azimuth));
-            const FVec3 edge_direction = Direction(azimuth, edge);
-            // The outside of the cap at its hairline, where the hanging hair starts flush.
-            const FVec3 edge_point =
-                origin + edge_direction * (EnvelopeDistance(azimuth, edge, PI / CAP_COLUMNS, 0.0f,
-                                                            unit) +
-                                           cap.thickness);
-            const Float edge_depth = edge_point.z - origin.z;
-            const Float edge_radius =
-                std::sqrt(edge_point.x * edge_point.x + edge_depth * edge_depth);
-            const Float top = edge_point.y + 0.1f * unit;
-            const Float bottom = std::min(Evaluate(style.bottom, azimuth), top - 0.3f * unit);
-            const FVec3 horizontal(std::sin(azimuth), 0.0f, std::cos(azimuth));
-            outward[static_cast<size_t>(c)] = horizontal;
-            Float radius = 0.0f;
-            for (Int32 k = 0; k <= CURTAIN_ROWS; ++k)
-            {
-                const Float t = static_cast<Float>(k) / CURTAIN_ROWS;
-                const Float y = Mix(top, bottom, t);
-                // The axis runs down the middle of the head, then of the neck and chest.
-                const Float chest_blend =
-                    SmoothStep(metrics.neckBaseHeight, metrics.neckBaseHeight - 0.08f, y);
-                const FVec3 axis(0.0f, y, Mix(origin.z, metrics.chestCenterZ, chest_blend));
-                const Float body = std::max(FarthestHit(fit.head, axis, horizontal),
-                                            FarthestHit(fit.body, axis, horizontal));
-                // Hanging hair falls straight (flaring a little) and lies on what it meets,
-                // but does not jump out over the shoulders.
-                const Float flare = k == 0 ? 0.0f : style.flare * unit / CURTAIN_ROWS;
-                const Float thickness = style.thickness * (1.0f - 0.45f * t);
-                const Float rest = k == 0 ? std::max(body + 0.04f * unit, edge_radius - thickness)
-                                          : std::min(body + 0.04f * unit, radius + 0.25f * unit);
-                radius = std::max(rest, radius + flare);
-                inner[static_cast<size_t>(c)][static_cast<size_t>(k)] = axis + horizontal * radius;
-                outer[static_cast<size_t>(c)][static_cast<size_t>(k)] =
-                    axis + horizontal * (radius + thickness);
-            }
-        }
-
-        const FVec3 up(0.0f, 1.0f, 0.0f);
-        for (Int32 c = 0; c < CURTAIN_COLUMNS; ++c)
-        {
-            const auto &o0 = outer[static_cast<size_t>(c)];
-            const auto &o1 = outer[static_cast<size_t>(c + 1)];
-            const auto &i0 = inner[static_cast<size_t>(c)];
-            const auto &i1 = inner[static_cast<size_t>(c + 1)];
-            const FVec3 facing =
-                outward[static_cast<size_t>(c)] + outward[static_cast<size_t>(c + 1)];
-            for (Int32 k = 0; k < CURTAIN_ROWS; ++k)
-            {
-                const size_t a = static_cast<size_t>(k);
-                const size_t b = static_cast<size_t>(k + 1);
-                Quad(HangingPoint(o0[a]), HangingPoint(o0[b]), HangingPoint(o1[b]),
-                     HangingPoint(o1[a]), facing);
-                Quad(HangingPoint(i0[a]), HangingPoint(i1[a]), HangingPoint(i1[b]),
-                     HangingPoint(i0[b]), -facing);
-            }
-            // The ends (the top starts inside the cap and is never seen).
-            const size_t end = CURTAIN_ROWS;
-            Quad(HangingPoint(o0[end]), HangingPoint(i0[end]), HangingPoint(i1[end]),
-                 HangingPoint(o1[end]), -up);
-        }
-        // The two front edges, facing the face.
-        for (const Int32 c : {0, CURTAIN_COLUMNS})
-        {
-            const FVec3 &h = outward[static_cast<size_t>(c)];
-            const FVec3 tangent(h.z, 0.0f, -h.x); // towards smaller azimuth
-            const FVec3 facing = c == 0 ? tangent : -tangent;
-            const auto &o = outer[static_cast<size_t>(c)];
-            const auto &i = inner[static_cast<size_t>(c)];
-            for (Int32 k = 0; k < CURTAIN_ROWS; ++k)
-            {
-                const size_t a = static_cast<size_t>(k);
-                const size_t b = static_cast<size_t>(k + 1);
-                Quad(HangingPoint(o[a]), HangingPoint(i[a]), HangingPoint(i[b]),
-                     HangingPoint(o[b]), facing);
-            }
-        }
-    }
-
-    // A pointed tuft standing out of the cap.
-    void AddSpike(const CapStyle &cap, const Float azimuth, const Float polar_fraction,
-                  const Float length, const Float lift)
-    {
-        const Float edge = EdgeAngle(azimuth, Evaluate(cap.hairline, azimuth));
-        const FVec3 direction = Direction(azimuth, edge * polar_fraction);
-        const FVec3 base =
-            origin + direction * (SurfaceDistance(direction, unit) + cap.thickness * 0.3f);
-        const FVec3 axis =
-            math::GetNormalized(direction + FVec3(0.0f, lift, -0.45f * lift));
-        const FVec3 tip = base + axis * length;
-        const FVec3 helper =
-            std::fabs(axis.y) > 0.9f ? FVec3(1.0f, 0.0f, 0.0f) : FVec3(0.0f, 1.0f, 0.0f);
-        const Float radius = 0.17f * unit + 0.1f * length;
-        const FVec3 side_u = math::GetNormalized(math::GetCrossProduct(axis, helper)) * radius;
-        const FVec3 side_v = math::GetNormalized(math::GetCrossProduct(axis, side_u)) * radius;
-        const FVec3 corners[4] = {base + side_u, base + side_v, base - side_u, base - side_v};
-        for (Int32 i = 0; i < 4; ++i)
-        {
-            const FVec3 &a = corners[i];
-            const FVec3 &b = corners[(i + 1) % 4];
-            AddTriangleFacing(mesh, HeadPoint(a), HeadPoint(b), HeadPoint(tip),
-                              (a + b) * 0.5f - base);
-        }
-    }
-
-    // A crest from the forehead over the crown to the nape.
-    void AddCrest(const Float height, const Float half_width)
-    {
-        constexpr Int32 SAMPLES = 12;
-        constexpr Float FRONT = 55.0f * DEGREES;
-        constexpr Float BACK = -125.0f * DEGREES;
-        std::array<FVec3, SAMPLES> base_left{};
-        std::array<FVec3, SAMPLES> base_right{};
-        std::array<FVec3, SAMPLES> top_left{};
-        std::array<FVec3, SAMPLES> top_right{};
-        std::array<FVec3, SAMPLES> normal{};
-        Float previous = unit;
-        for (Int32 i = 0; i < SAMPLES; ++i)
-        {
-            const Float t = static_cast<Float>(i) / (SAMPLES - 1);
-            const Float angle = Mix(FRONT, BACK, t);
-            const FVec3 direction(0.0f, std::cos(angle), std::sin(angle));
-            previous = SurfaceDistance(direction, previous);
-            // Tall over the crown, low at the forehead and the nape, swept back a little.
-            const Float h = height * (0.35f + 0.65f * std::sin(std::min(t * 1.25f, 1.0f) * PI));
-            const FVec3 base = origin + direction * (previous - 0.03f * unit);
-            const FVec3 back(0.0f, -direction.z, direction.y);
-            const FVec3 top =
-                origin + direction * previous + (direction * 0.85f - back * 0.35f) * h;
-            const FVec3 side(half_width, 0.0f, 0.0f);
-            base_left[static_cast<size_t>(i)] = base - side;
-            base_right[static_cast<size_t>(i)] = base + side;
-            top_left[static_cast<size_t>(i)] = top - side * 0.45f;
-            top_right[static_cast<size_t>(i)] = top + side * 0.45f;
-            normal[static_cast<size_t>(i)] = direction;
-        }
-        const FVec3 x(1.0f, 0.0f, 0.0f);
-        for (size_t i = 0; i + 1 < SAMPLES; ++i)
-        {
-            Quad(HeadPoint(base_left[i]), HeadPoint(top_left[i]), HeadPoint(top_left[i + 1]),
-                 HeadPoint(base_left[i + 1]), -x);
-            Quad(HeadPoint(base_right[i]), HeadPoint(base_right[i + 1]),
-                 HeadPoint(top_right[i + 1]), HeadPoint(top_right[i]), x);
-            Quad(HeadPoint(top_left[i]), HeadPoint(top_right[i]), HeadPoint(top_right[i + 1]),
-                 HeadPoint(top_left[i + 1]), normal[i] + normal[i + 1]);
-        }
-        const size_t last = SAMPLES - 1;
-        const FVec3 front_facing = top_left[0] - top_left[1];
-        Quad(HeadPoint(base_left[0]), HeadPoint(base_right[0]), HeadPoint(top_right[0]),
-             HeadPoint(top_left[0]), front_facing);
-        const FVec3 back_facing = top_left[last] - top_left[last - 1];
-        Quad(HeadPoint(base_left[last]), HeadPoint(top_left[last]), HeadPoint(top_right[last]),
-             HeadPoint(base_right[last]), back_facing);
-    }
-
-    // A ponytail tied at the back of the head.
-    void AddPonytail(const CapStyle &cap)
-    {
-        const Float azimuth = PI;
-        const Float edge = EdgeAngle(azimuth, Evaluate(cap.hairline, azimuth));
-        const FVec3 direction = Direction(azimuth, edge * 0.62f);
-        const FVec3 root =
-            origin + direction * (SurfaceDistance(direction, unit) + cap.thickness * 0.5f);
-        const Float u = unit;
-        const SkinWeights head = RigidSkin(JointId::HEAD);
-        // `down` turns a ring from facing back (where the tail leaves the head) to facing down
-        // (where it hangs).
-        auto ring = [&](const FVec3 &center, const Float radius, const Float down)
-        {
-            TubeRing r;
-            r.center = center;
-            r.axisU = FVec3(radius, 0.0f, 0.0f);
-            const Float angle = down * PI * 0.45f;
-            r.axisV = FVec3(0.0f, std::cos(angle), std::sin(angle)) * radius;
-            r.skin = head;
-            return r;
-        };
-        TubeDescription tail;
-        tail.sides = 6;
-        tail.rings = {
-            ring(root + FVec3(0.0f, 0.0f, 0.15f * u), 0.2f * u, 0.0f),
-            ring(root + FVec3(0.0f, 0.0f, -0.06f * u), 0.2f * u, 0.0f),
-            ring(root + FVec3(0.0f, -0.12f * u, -0.2f * u), 0.27f * u, 0.45f),
-            ring(root + FVec3(0.0f, -0.6f * u, -0.32f * u), 0.3f * u, 0.85f),
-            ring(root + FVec3(0.0f, -1.3f * u, -0.36f * u), 0.08f * u, 1.0f)
-        };
-        tail.bandSlots = {ColorSlot::DARK, ColorSlot::HAIR, ColorSlot::HAIR, ColorSlot::HAIR};
-        tail.capStart = true;
-        tail.startCapSlot = ColorSlot::HAIR;
-        tail.capEnd = true;
-        tail.endCapSlot = ColorSlot::HAIR;
-        AddTube(mesh, tail);
+        return FVec3(p.x / fit.unit, (p.y - fit.eyeY) / fit.unit, (p.z - fit.sellionZ) / fit.unit);
     }
 
   private:
-    MeshBuilder &mesh;
-    const BodyMetrics &metrics;
+    // Outline beyond the skull along the ray turned into the front plane (x, y) or the side
+    // plane (z, y); 0 where the skull reaches past the outline. The outline without its spikes
+    // (HeadSilhouette::solid): they are added on the hair.
+    Float PlaneThickness(const FVec3 &direction, const Bool side_plane) const
+    {
+        const Float across = side_plane ? direction.z : direction.x;
+        const Float length = std::sqrt(across * across + direction.y * direction.y);
+        if (length < 1e-3f)
+        {
+            return 0.0f;
+        }
+        const FVec3 planar = side_plane ? FVec3(0.0f, direction.y / length, direction.z / length)
+                                        : FVec3(direction.x / length, direction.y / length, 0.0f);
+        const Float skull = Skull(planar);
+        Float last = skull;
+        Float gap = 0.0f;
+        const Float step = HULL_STEP * fit.unit;
+        for (Float r = skull; r <= skull + reach; r += step)
+        {
+            if (InsideView(fit.origin + planar * r, side_plane))
+            {
+                last = r;
+                gap = 0.0f;
+            }
+            else if ((gap += step) > HULL_GAP * fit.unit)
+            {
+                break;
+            }
+        }
+        return last - skull;
+    }
+
+    Bool InsideView(const FVec3 &p, const Bool side_plane) const
+    {
+        const FVec3 e = ToFrame(p);
+        if (!side_plane)
+        {
+            return scan.front.IsSolid(e.x, e.y);
+        }
+        return std::any_of(scan.sides.begin(), scan.sides.end(),
+                           [&e](const HeadSilhouette &side) { return side.IsSolid(e.z, e.y); });
+    }
+
+    // Hair in most of the 3 x 3 pixels around a point of a picture.
+    static Bool Majority(const HeadSilhouette &view, const Float across, const Float up)
+    {
+        const Float pixel = 1.0f / view.pixelsPerUnit;
+        Int32 hair = 0;
+        for (Int32 dy = -1; dy <= 1; ++dy)
+        {
+            for (Int32 dx = -1; dx <= 1; ++dx)
+            {
+                hair += view.At(across + dx * pixel, up + dy * pixel) == 2 ? 1 : 0;
+            }
+        }
+        return hair >= 5;
+    }
+
     const HairFit &fit;
-    FVec2 slotUV;
-    Float unit = 0.1f;
-    FVec3 origin{0.0f, 0.0f, 0.0f};
+    const HeadScan &scan;
+    Float reach = 0.1f;
+};
+
+// A spike of a picture's outline: its tip and where it leaves the hair (the outline without
+// spikes), across the picture (X on the front, Z on a side view) and up (Y), in eye-to-mouth
+// heights.
+struct OutlinePeak
+{
+    Float across = 0.0f;
+    Float up = 0.0f;
+    Float length = 0.0f;
+};
+
+// Distance from `center` (across, up) to the farthest pixel of the head along a direction,
+// stepping over gaps up to HULL_GAP; with `solid` of the head without spikes. Negative when
+// `hair_only` and there is no hair just inside it (the face, the ears).
+Float OutlineDistance(const HeadSilhouette &view, const Float center_across, const Float center_up,
+                      const Float angle, const Bool solid, const Bool hair_only)
+{
+    const Float step = 0.5f / view.pixelsPerUnit;
+    const Float da = std::sin(angle);
+    const Float du = std::cos(angle);
+    Float last = -1.0f;
+    Float last_hair = -10.0f;
+    Float gap = 0.0f;
+    for (Float r = 0.0f; r < 4.0f; r += step)
+    {
+        const Float across = center_across + da * r;
+        const Float up = center_up + du * r;
+        const UInt8 value = view.At(across, up);
+        if (solid ? view.IsSolid(across, up) : value != 0)
+        {
+            last = r;
+            last_hair = value == 2 ? r : last_hair;
+            gap = 0.0f;
+        }
+        else if ((gap += step) > HULL_GAP)
+        {
+            break;
+        }
+    }
+    // The thin, lit ends of the hair can be lighter than the hair; the outline counts as hair
+    // when there is hair just inside it.
+    return !hair_only || last - last_hair < SPIKE_HAIR_DEPTH ? last : -1.0f;
+}
+
+// Spikes of a picture's hair outline, seen from `center` within `max_angle` of straight up:
+// where the outline reaches out of the outline without spikes by at least SPIKE_PROMINENCE,
+// the longest of each stretch of SPIKE_SPACING.
+std::vector<OutlinePeak> FindSpikes(const HeadSilhouette &view, const Float center_across,
+                                    const Float center_up, const Float max_angle)
+{
+    const Int32 steps = static_cast<Int32>(max_angle / SPIKE_ANGLE_STEP);
+    std::vector<OutlinePeak> candidates;
+    for (Int32 i = -steps; i <= steps; ++i)
+    {
+        const Float angle = static_cast<Float>(i) * SPIKE_ANGLE_STEP;
+        const Float outline = OutlineDistance(view, center_across, center_up, angle, false, true);
+        const Float solid = OutlineDistance(view, center_across, center_up, angle, true, false);
+        if (outline > 0.0f && solid > 0.0f && outline - solid >= SPIKE_PROMINENCE)
+        {
+            candidates.push_back({center_across + std::sin(angle) * outline,
+                                  center_up + std::cos(angle) * outline, outline - solid});
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const OutlinePeak &a, const OutlinePeak &b) { return a.length > b.length; });
+    std::vector<OutlinePeak> peaks;
+    for (const OutlinePeak &peak : candidates)
+    {
+        if (std::none_of(peaks.begin(), peaks.end(), [&peak](const OutlinePeak &other)
+                         { return std::hypot(other.across - peak.across, other.up - peak.up) < SPIKE_SPACING; }))
+        {
+            peaks.push_back(peak);
+        }
+    }
+    return peaks;
+}
+
+// Where across the other picture a spike at height `up` is: the middle of that picture's head
+// at that height (0 without one).
+Float PlaceAcross(const HeadSilhouette &view, const Float up)
+{
+    const Int32 y = static_cast<Int32>(view.originY - up * view.pixelsPerUnit);
+    if (y < 0 || y >= view.height)
+    {
+        return 0.0f;
+    }
+    Int32 first = -1;
+    Int32 last = -1;
+    for (Int32 x = 0; x < view.width; ++x)
+    {
+        if (view.mask[static_cast<size_t>(y) * view.width + x] != 0)
+        {
+            first = first < 0 ? x : first;
+            last = x;
+        }
+    }
+    return first < 0 ? 0.0f : ((first + last) * 0.5f + 0.5f - view.originX) / view.pixelsPerUnit;
+}
+
+struct ShellVertex
+{
+    FVec3 position{0.0f, 0.0f, 0.0f};
+    Float rise = 1.0f; // distance to the origin against the skull's
 };
 } // namespace
 
-Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMetrics &metrics,
-                  const HairFit &fit)
+Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const HairFit &fit)
 {
-    if (fit.head.empty() || config.hair == HairStyle::BALD || config.hair == HairStyle::BUZZ ||
-        config.hair == HairStyle::SHORT)
+    if (config.hair != HairStyle::SCAN || fit.scan == nullptr || !fit.scan->hasHair ||
+        fit.head.empty() || !fit.toCharacter || !fit.skinAt)
     {
-        return config.hair == HairStyle::SHORT ? 1.05f : 1.0f;
+        return config.hair == HairStyle::BALD ? 1.0f : 1.05f;
     }
-    HairBuilder builder(mesh, metrics, fit);
-    const Float u = builder.Unit();
-    // Heights around the face: the hairline above the forehead, the brows, the eyes, the mouth.
-    const Float hairline = fit.hairline.y;
-    const Float brow = fit.brow.y;
-    const Float eyes = fit.eyes.y;
-    const Float mouth = fit.mouth.y;
-    const Float chin = fit.chin.y;
-    const Float forehead = std::max(hairline - brow, 0.1f * u);
-    const Float brow_eye = std::max(brow - eyes, 0.05f * u);
-    const Float shoulders = metrics.shoulderTopHeight;
+    const PhotoHair hair(fit);
 
-    // A natural hairline: across the forehead, down to the temples and the sideburns in front
-    // of the ears, over the ears and down to the nape.
-    const AngleCurve natural = {
-        {0.0f, hairline},
-        {40.0f, hairline - 0.15f * forehead},
-        {62.0f, brow + 0.35f * forehead},
-        {78.0f, eyes + 0.3f * brow_eye},
-        {92.0f, brow + 0.2f * forehead},
-        {112.0f, brow},
-        {135.0f, Mix(eyes, mouth, 0.55f)},
-        {180.0f, mouth}
-    };
-
-    CapStyle cap;
-    cap.hairline = natural;
-    switch (config.hair)
+    // Where the hair ends around the head, smoothed over neighbouring columns.
+    std::array<Float, COLUMNS> hairline{};
+    for (Int32 j = 0; j < COLUMNS; ++j)
     {
-    case HairStyle::SPIKY:
-        cap.thickness = 0.1f * u;
-        cap.crownBoost = 0.4f;
-        builder.AddCap(cap);
-        // Tufts all over the top, pointing up and back: short at the front and sides,
-        // longest on the crown.
+        hairline[static_cast<size_t>(j)] = hair.Hairline(2.0f * PI * static_cast<Float>(j) / COLUMNS);
+    }
+    Int32 bare = 0;
+    for (const Float polar : hairline)
+    {
+        bare += polar < 20.0f * DEGREES ? 1 : 0;
+    }
+    if (bare * 2 > COLUMNS)
+    {
+        return 1.0f;
+    }
+    std::array<Float, COLUMNS> smoothed{};
+    for (Int32 j = 0; j < COLUMNS; ++j)
+    {
+        std::array<Float, 3> window = {hairline[static_cast<size_t>((j + COLUMNS - 1) % COLUMNS)],
+                                       hairline[static_cast<size_t>(j)],
+                                       hairline[static_cast<size_t>((j + 1) % COLUMNS)]};
+        std::sort(window.begin(), window.end());
+        smoothed[static_cast<size_t>(j)] = window[1];
+    }
+
+    // The grid: the crown, then ROWS rings per column down to its hairline.
+    auto make_vertex = [&](const FVec3 &direction, const Bool edge)
+    {
+        const Float skull = hair.Skull(direction);
+        Float r = skull + std::max(hair.Thickness(direction), MIN_THICKNESS * fit.unit);
+        if (edge)
         {
-            struct Tuft
+            r = skull + EDGE_THICKNESS * fit.unit;
+        }
+        return ShellVertex{fit.origin + direction * r, r / skull};
+    };
+    const ShellVertex crown = make_vertex(FVec3(0.0f, 1.0f, 0.0f), false);
+    std::vector<std::array<ShellVertex, ROWS>> grid(COLUMNS);
+    for (Int32 j = 0; j < COLUMNS; ++j)
+    {
+        const Float azimuth = 2.0f * PI * static_cast<Float>(j) / COLUMNS;
+        const Float end = smoothed[static_cast<size_t>(j)];
+        for (Int32 i = 0; i < ROWS; ++i)
+        {
+            const Float polar = end * static_cast<Float>(i + 1) / ROWS;
+            grid[static_cast<size_t>(j)][static_cast<size_t>(i)] =
+                make_vertex(Direction(azimuth, polar), i == ROWS - 1);
+        }
+    }
+
+    const FVec3 interior = fit.toCharacter(fit.origin);
+    FVec2 uv = GetSlotUV(ColorSlot::HAIR);
+    auto point = [&](const ShellVertex &vertex)
+    {
+        SurfacePoint p;
+        p.position = fit.toCharacter(vertex.position);
+        p.uv = uv;
+        p.skin = fit.skinAt(vertex.position);
+        return p;
+    };
+    auto add = [&](const ShellVertex &a, const ShellVertex &b, const ShellVertex &c)
+    {
+        const FVec3 normal = math::GetCrossProduct(b.position - a.position, c.position - a.position);
+        if (math::GetDotProduct(normal, normal) < 1e-14f)
+        {
+            return;
+        }
+        uv = GetSlotUV(hair.Shade((a.position + b.position + c.position) * (1.0f / 3.0f)));
+        AddTriangleOutward(mesh, point(a), point(b), point(c), interior);
+    };
+    Float rise = crown.rise;
+    for (Int32 j = 0; j < COLUMNS; ++j)
+    {
+        const auto &column = grid[static_cast<size_t>(j)];
+        const auto &next = grid[static_cast<size_t>((j + 1) % COLUMNS)];
+        add(crown, column[0], next[0]);
+        for (Int32 i = 0; i + 1 < ROWS; ++i)
+        {
+            const size_t a = static_cast<size_t>(i);
+            const size_t b = static_cast<size_t>(i + 1);
+            add(column[a], column[b], next[b]);
+            add(column[a], next[b], next[a]);
+        }
+        for (Int32 i = 0; i < ROWS / 2; ++i)
+        {
+            rise = std::max(rise, column[static_cast<size_t>(i)].rise);
+        }
+    }
+    // Spikes of the outlines that the shell does not reach, from inside the hair to their tips.
+    std::vector<FVec3> tips;
+    const HeadScan &scan = *fit.scan;
+    const FVec3 center = hair.ToFrame(fit.origin);
+    if (scan.front.valid)
+    {
+        for (const OutlinePeak &peak : FindSpikes(scan.front, 0.0f, center.y, 110.0f * DEGREES))
+        {
+            const Float z = scan.sides.empty() ? center.z : PlaceAcross(scan.sides.front(), peak.up);
+            tips.push_back(FVec3(peak.across, peak.up, z));
+        }
+    }
+    if (!scan.sides.empty())
+    {
+        for (const OutlinePeak &peak : FindSpikes(scan.sides.front(), center.z, center.y, 130.0f * DEGREES))
+        {
+            const FVec3 tip(scan.front.valid ? PlaceAcross(scan.front, peak.up) : 0.0f, peak.up, peak.across);
+            // A spike on both pictures is one spike.
+            if (std::none_of(tips.begin(), tips.end(), [&tip](const FVec3 &other)
+                             { return std::fabs(other.y - tip.y) < SPIKE_SPACING &&
+                                      (std::fabs(other.x - tip.x) < SPIKE_SPACING ||
+                                       std::fabs(other.z - tip.z) < SPIKE_SPACING); }))
             {
-                Float azimuth; // degrees
-                Float polar;   // fraction of the way to the hairline
-                Float length;  // eye-to-chin heights
-            };
-            const Tuft tufts[] = {
-                {0.0f, 0.78f, 0.38f},   {25.0f, 0.75f, 0.36f},  {-25.0f, 0.75f, 0.36f},
-                {0.0f, 0.45f, 0.5f},    {40.0f, 0.42f, 0.48f},  {-40.0f, 0.42f, 0.48f},
-                {0.0f, 0.12f, 0.55f},   {90.0f, 0.3f, 0.5f},    {-90.0f, 0.3f, 0.5f},
-                {75.0f, 0.62f, 0.36f},  {-75.0f, 0.62f, 0.36f}, {130.0f, 0.35f, 0.5f},
-                {-130.0f, 0.35f, 0.5f}, {180.0f, 0.3f, 0.5f},   {155.0f, 0.62f, 0.4f},
-                {-155.0f, 0.62f, 0.4f}, {110.0f, 0.65f, 0.36f}, {-110.0f, 0.65f, 0.36f}
-            };
-            for (const Tuft &tuft : tufts)
-            {
-                builder.AddSpike(cap, tuft.azimuth * DEGREES, tuft.polar, tuft.length * u, 0.9f);
+                tips.push_back(tip);
             }
         }
-        return 1.2f;
-    case HairStyle::BOB:
+    }
+    for (const FVec3 &frame_tip : tips)
     {
-        // Bangs down to the brows, the sides and back cut level with the chin.
-        cap.hairline = {
-            {0.0f, brow + 0.22f * forehead},
-            {45.0f, brow + 0.3f * forehead},
-            {65.0f, eyes + 0.5f * brow_eye},
-            {80.0f, eyes},
-            {180.0f, eyes}
-        };
-        cap.thickness = 0.11f * u;
-        cap.crownBoost = 0.6f;
-        cap.edgeTaper = 0.5f;
-        cap.curtainFrom = 72.0f * DEGREES;
-        CurtainStyle curtain;
-        curtain.bottom = {{72.0f, Mix(mouth, chin, 0.4f)}, {100.0f, chin}, {180.0f, chin}};
-        curtain.thickness = cap.thickness;
-        curtain.flare = 0.25f;
-        builder.AddCap(cap);
-        builder.AddCurtain(cap, curtain);
-        return 1.12f;
+        const FVec3 tip(frame_tip.x * fit.unit, fit.eyeY + frame_tip.y * fit.unit,
+                        fit.sellionZ + frame_tip.z * fit.unit);
+        const FVec3 out = math::GetNormalized(tip - fit.origin);
+        const Float skull = hair.Skull(out);
+        const Float surface = skull + std::max(hair.Thickness(out), MIN_THICKNESS * fit.unit);
+        const FVec3 base = fit.origin + out * (surface - SPIKE_SINK * fit.unit);
+        const FVec3 axis = tip - base;
+        const Float length = std::sqrt(math::GetDotProduct(axis, axis));
+        if (length < (MIN_SPIKE_LENGTH + SPIKE_SINK) * fit.unit)
+        {
+            continue;
+        }
+        const FVec3 forward = axis * (1.0f / length);
+        const FVec3 helper = std::fabs(forward.y) < 0.9f ? FVec3(0.0f, 1.0f, 0.0f) : FVec3(1.0f, 0.0f, 0.0f);
+        // Thinner for shorter spikes.
+        const Float radius = std::clamp(length * SPIKE_WIDTH, MIN_SPIKE_RADIUS * fit.unit, SPIKE_RADIUS * fit.unit);
+        const FVec3 u = math::GetNormalized(math::GetCrossProduct(forward, helper)) * radius;
+        const FVec3 v = math::GetNormalized(math::GetCrossProduct(forward, u)) * radius;
+        const ShellVertex corners[4] = {{base + u, 1.0f}, {base + v, 1.0f}, {base - u, 1.0f}, {base - v, 1.0f}};
+        const ShellVertex apex{tip, 1.0f};
+        uv = GetSlotUV(hair.Shade(base + axis * 0.5f));
+        for (Int32 k = 0; k < 4; ++k)
+        {
+            const ShellVertex &a = corners[k];
+            const ShellVertex &b = corners[(k + 1) % 4];
+            const FVec3 normal = math::GetCrossProduct(b.position - a.position, apex.position - a.position);
+            AddTriangleFacing(mesh, point(a), point(b), point(apex),
+                              math::GetDotProduct(normal, a.position - base) >= 0.0f ? normal : normal * -1.0f);
+        }
     }
-    case HairStyle::LONG:
-    {
-        // Parted over the forehead, over the ears and down to the shoulder blades.
-        cap.hairline = {
-            {0.0f, hairline},
-            {35.0f, hairline - 0.3f * forehead},
-            {62.0f, brow + 0.25f * forehead},
-            {80.0f, eyes},
-            {180.0f, eyes}
-        };
-        cap.thickness = 0.12f * u;
-        cap.crownBoost = 0.3f;
-        cap.curtainFrom = 76.0f * DEGREES;
-        CurtainStyle curtain;
-        curtain.bottom = {
-            {76.0f, chin - 0.4f * u},
-            {100.0f, shoulders - 0.2f * u},
-            {135.0f, shoulders - 1.6f * u},
-            {180.0f, shoulders - 1.8f * u}
-        };
-        curtain.thickness = cap.thickness;
-        curtain.flare = 0.3f;
-        builder.AddCap(cap);
-        builder.AddCurtain(cap, curtain);
-        return 1.1f;
-    }
-    case HairStyle::PONYTAIL:
-        // Pulled back tight: a thin layer and a tail tied at the back.
-        cap.thickness = 0.06f * u;
-        cap.edgeTaper = 0.4f;
-        builder.AddCap(cap);
-        builder.AddPonytail(cap);
-        return 1.06f;
-    case HairStyle::MOHAWK:
-        // The shaved sides are painted (texture_atlas.cpp); the crest is a mesh.
-        builder.AddCrest(0.7f * u, 0.14f * u);
-        return 1.0f;
-    case HairStyle::AFRO:
-        cap.hairline = {
-            {0.0f, hairline},
-            {45.0f, hairline - 0.2f * forehead},
-            {68.0f, brow + 0.2f * forehead},
-            {90.0f, brow},
-            {120.0f, eyes},
-            {180.0f, Mix(eyes, mouth, 0.7f)}
-        };
-        cap.thickness = 0.5f * u;
-        cap.crownBoost = 0.3f;
-        cap.edgeTaper = 0.45f;
-        cap.roundness = 0.6f;
-        builder.AddCap(cap);
-        return 1.4f;
-    default:
-        return 1.0f;
-    }
+    return std::clamp(rise, 1.0f, 1.3f);
 }
