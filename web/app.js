@@ -15,6 +15,7 @@ const $ = (id) => document.getElementById(id);
 
 const SKIN = ['#ffe0c4', '#f3c9a1', '#e0ac87', '#c68e5f', '#9c6549', '#7a4a2c', '#4f2f1c', '#9fd6a4', '#a9c4ff'];
 const HAIR = ['#261c17', '#1f1611', '#46291a', '#7a4a28', '#b07a42', '#e3c174', '#f2ebdc', '#9a9aa2', '#b23a2e', '#d75fa8', '#4c7fe0', '#3cb39a'];
+const LENSES = ['#1c1e26', '#3a2a1c', '#2f3f8f', '#1f5c4a', '#8f2f3f', '#c9a227', '#9aa0ab'];
 const EYES = ['#5c4634', '#3f6ea0', '#4f7a3a', '#6b4423', '#2a2421', '#7f93a4', '#8a5cc2', '#c9a227'];
 const CLOTH = ['#a11d25', '#1f1d1f', '#573a35', '#e5484d', '#f08c2e', '#f2c94c', '#3fbf6f', '#1fa7a0', '#3f8cff', '#2f3f8f', '#8f5bd8', '#f472b6', '#f4f4f2', '#9aa0ab', '#4a5160', '#1e2028', '#8b5a3c'];
 
@@ -28,7 +29,9 @@ const DEFAULT_CONFIG = {
     bottom: 'pants',
     shoes: 'shoes',
     hat: 'none',
-    accessories: { glasses: false, sunglasses: false, backpack: false, scarf: false, cape: false, belt: false, watch: false },
+    hatSize: 1.0,
+    glasses: 'none',
+    accessories: { backpack: false, scarf: false, cape: false, belt: false, watch: false },
     skinColor: '#9c6549',
     hairColor: '#261c17',
     eyeColor: '#5c4634',
@@ -39,6 +42,8 @@ const DEFAULT_CONFIG = {
     hatColor: '#e5484d',
     hatSecondaryColor: '#f4f4f2',
     accessoryColor: '#1e2028',
+    glassesColor: '#1e2028',
+    lensColor: '#1c1e26',
     usePhotoFace: false,
 };
 
@@ -61,7 +66,8 @@ const ICONS = {
     bottom: '<path d="M6 3.5h12l1.5 17h-5L12 10l-2.5 10.5h-5z"/>',
     shoes: '<path d="M3 16.5V9h5c.5 2.5 2.5 4 5 4.5l5.5 1.2c1.5.3 2.5 1.2 2.5 2.3v.5H3z"/><path d="M3 19.5h18"/>',
     hat: '<path d="M3 17.5h18"/><path d="M6.5 17.5V9.5C6.5 7 9 5 12 5s5.5 2 5.5 4.5v8"/>',
-    extras: '<circle cx="7" cy="13" r="3.5"/><circle cx="17" cy="13" r="3.5"/><path d="M10.5 13h3M3.5 13 2 9M20.5 13 22 9"/>',
+    glasses: '<circle cx="7" cy="13" r="3.5"/><circle cx="17" cy="13" r="3.5"/><path d="M10.5 13h3M3.5 13 2 9M20.5 13 22 9"/>',
+    extras: '<rect x="6" y="7" width="12" height="13.5" rx="3"/><path d="M9 7V5.5a3 3 0 0 1 6 0V7M9 13h6"/>',
 };
 
 const TABS = [
@@ -72,6 +78,7 @@ const TABS = [
     { id: 'bottom', label: 'Bottom' },
     { id: 'shoes', label: 'Shoes' },
     { id: 'hat', label: 'Hat' },
+    { id: 'glasses', label: 'Glasses' },
     { id: 'extras', label: 'Extras' },
 ];
 
@@ -82,7 +89,8 @@ const OPTIONS = {
     bottom: [['pants', 'Pants'], ['shorts', 'Shorts'], ['skirt', 'Skirt'], ['underwear', 'Underwear']],
     shoes: [['shoes', 'Shoes'], ['sneakers', 'Sneakers'], ['boots', 'Boots'], ['barefoot', 'Barefoot']],
     hat: [['none', 'None'], ['cap', 'Cap'], ['beanie', 'Beanie'], ['tophat', 'Top hat'], ['cowboy', 'Cowboy'], ['wizard', 'Wizard'], ['crown', 'Crown'], ['viking', 'Viking'], ['party', 'Party']],
-    accessories: [['glasses', 'Glasses'], ['sunglasses', 'Sunglasses'], ['backpack', 'Backpack'], ['scarf', 'Scarf'], ['cape', 'Cape'], ['belt', 'Belt'], ['watch', 'Watch']],
+    glasses: [['none', 'None'], ['square', 'Square'], ['round', 'Round'], ['sunglasses', 'Sunglasses'], ['aviator', 'Aviator'], ['visor', 'Visor']],
+    accessories: [['backpack', 'Backpack'], ['scarf', 'Scarf'], ['cape', 'Cape'], ['belt', 'Belt'], ['watch', 'Watch']],
 };
 
 const VIEW_PRESETS = {
@@ -172,7 +180,14 @@ function loadConfig() {
     try {
         const stored = JSON.parse(localStorage.getItem(STORAGE_CONFIG) || 'null');
         if (stored && typeof stored === 'object') {
-            return { ...structuredClone(DEFAULT_CONFIG), ...stored, accessories: { ...DEFAULT_CONFIG.accessories, ...(stored.accessories || {}) } };
+            const accessories = stored.accessories || {};
+            // Glasses used to be accessories (on/off) before they had their own styles.
+            if (stored.glasses === undefined) {
+                stored.glasses = accessories.sunglasses ? 'sunglasses' : accessories.glasses ? 'square' : 'none';
+            }
+            delete accessories.glasses;
+            delete accessories.sunglasses;
+            return { ...structuredClone(DEFAULT_CONFIG), ...stored, accessories: { ...DEFAULT_CONFIG.accessories, ...accessories } };
         }
     } catch {
         localStorage.removeItem(STORAGE_CONFIG);
@@ -253,8 +268,6 @@ function accessoryGroup() {
             text: label,
             onclick: () => {
                 config.accessories[value] = !config.accessories[value];
-                if (value === 'glasses' && config.accessories.glasses) config.accessories.sunglasses = false;
-                if (value === 'sunglasses' && config.accessories.sunglasses) config.accessories.glasses = false;
                 pushConfig();
                 renderTab();
             },
@@ -405,9 +418,20 @@ function renderTab() {
                 const colors = HAT_COLORS[value];
                 if (colors) [config.hatColor, config.hatSecondaryColor] = colors;
             })),
+            section('Fit', slider('Size', 'hatSize', 0.8, 1.4, 0.01)),
             section('Color', swatchGroup('hatColor', CLOTH.concat(['#f2c94c']))),
             section('Detail color', swatchGroup('hatSecondaryColor', CLOTH)),
+            el('p', { class: 'info', text: 'Hats are fitted to the head and hair. At 100% the hat fits snugly; smaller hats sit higher up on the head, bigger ones lower down.' }),
         );
+        break;
+    case 'glasses':
+        body.append(
+            section('Style', optionGroup('glasses', OPTIONS.glasses)),
+            section('Frame color', swatchGroup('glassesColor', CLOTH.concat(['#f2c94c']))),
+        );
+        if (['sunglasses', 'aviator', 'visor'].includes(config.glasses)) {
+            body.append(section('Lens color', swatchGroup('lensColor', LENSES)));
+        }
         break;
     case 'extras': {
         const exportInfo = el('p', { class: 'info' });
@@ -440,7 +464,7 @@ function renderTabs() {
                 renderTabs();
                 $('tab-body').scrollTop = 0;
                 renderTab();
-                if (tab.id === 'face' || tab.id === 'hair' || tab.id === 'hat') setView('face');
+                if (['face', 'hair', 'hat', 'glasses'].includes(tab.id)) setView('face');
                 else if (cameraTarget.distance < fitDistance() * 0.6) setView('front');
             },
         });
@@ -465,8 +489,9 @@ function randomize() {
     config.bottom = pick(['pants', 'pants', 'shorts', 'skirt']);
     config.shoes = pick(['shoes', 'sneakers', 'sneakers', 'boots', 'barefoot']);
     config.hat = Math.random() < 0.45 ? 'none' : pick(values('hat').slice(1));
+    config.hatSize = 1.0;
+    config.glasses = Math.random() < 0.7 ? 'none' : pick(values('glasses').slice(1));
     for (const [key] of OPTIONS.accessories) config.accessories[key] = Math.random() < 0.18;
-    if (config.accessories.glasses && config.accessories.sunglasses) config.accessories.glasses = false;
     if (!config.usePhotoFace) config.skinColor = pick(SKIN.slice(0, 7));
     config.hairColor = pick(HAIR);
     config.eyeColor = pick(EYES);
@@ -477,6 +502,8 @@ function randomize() {
     const hatColors = HAT_COLORS[config.hat];
     if (hatColors) [config.hatColor, config.hatSecondaryColor] = hatColors;
     config.accessoryColor = pick(CLOTH);
+    config.glassesColor = pick(['#1e2028', '#1e2028', '#8b5a3c', '#f2c94c', '#9aa0ab', '#a11d25']);
+    config.lensColor = pick(LENSES);
     pushConfig();
     renderTab();
 }

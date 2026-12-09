@@ -32,59 +32,6 @@ Float Mix(const Float a, const Float b, const Float t)
     return a + (b - a) * t;
 }
 
-struct RayHit
-{
-    Float distance = -1.0f;
-    size_t triangle = 0;
-    Float u = 0.0f; // barycentric coordinates of the hit
-    Float v = 0.0f;
-};
-
-// The farthest triangle a ray crosses (the outer surface, seen from inside); a negative
-// distance when it crosses none.
-RayHit FarthestRayHit(const std::vector<SurfaceTriangle> &triangles, const FVec3 &origin,
-                      const FVec3 &direction)
-{
-    RayHit best;
-    for (size_t index = 0; index < triangles.size(); ++index)
-    {
-        const SurfaceTriangle &triangle = triangles[index];
-        const FVec3 edge1 = triangle[1] - triangle[0];
-        const FVec3 edge2 = triangle[2] - triangle[0];
-        const FVec3 p = math::GetCrossProduct(direction, edge2);
-        const Float determinant = math::GetDotProduct(edge1, p);
-        if (std::fabs(determinant) < 1e-12f)
-        {
-            continue;
-        }
-        const Float inverse = 1.0f / determinant;
-        const FVec3 s = origin - triangle[0];
-        const Float u = math::GetDotProduct(s, p) * inverse;
-        if (u < 0.0f || u > 1.0f)
-        {
-            continue;
-        }
-        const FVec3 q = math::GetCrossProduct(s, edge1);
-        const Float v = math::GetDotProduct(direction, q) * inverse;
-        if (v < 0.0f || u + v > 1.0f)
-        {
-            continue;
-        }
-        const Float distance = math::GetDotProduct(edge2, q) * inverse;
-        if (distance > best.distance)
-        {
-            best = RayHit{distance, index, u, v};
-        }
-    }
-    return best;
-}
-
-Float FarthestHit(const std::vector<SurfaceTriangle> &triangles, const FVec3 &origin,
-                  const FVec3 &direction)
-{
-    return FarthestRayHit(triangles, origin, direction).distance;
-}
-
 // A value that changes around the head: keys of (azimuth in degrees from the front, 0..180,
 // the same on both sides; value), linear in between.
 struct AngleKey
@@ -450,8 +397,10 @@ class HairBuilder final
         for (const Int32 c : {0, CURTAIN_COLUMNS})
         {
             const FVec3 &h = outward[static_cast<size_t>(c)];
-            const FVec3 tangent(h.z, 0.0f, -h.x); // towards smaller azimuth
-            const FVec3 facing = c == 0 ? tangent : -tangent;
+            const FVec3 tangent(h.z, 0.0f, -h.x); // towards larger azimuth
+            // Column 0 starts at the front (`from`), the last ends at -`from`: both edges face
+            // the face, towards the smaller azimuth.
+            const FVec3 facing = c == 0 ? -tangent : tangent;
             const auto &o = outer[static_cast<size_t>(c)];
             const auto &i = inner[static_cast<size_t>(c)];
             for (Int32 k = 0; k < CURTAIN_ROWS; ++k)
@@ -589,13 +538,13 @@ class HairBuilder final
 };
 } // namespace
 
-Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMetrics &metrics,
+void AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMetrics &metrics,
                   const HairFit &fit)
 {
     if (fit.head.empty() || config.hair == HairStyle::BALD || config.hair == HairStyle::BUZZ ||
         config.hair == HairStyle::SHORT)
     {
-        return config.hair == HairStyle::SHORT ? 1.05f : 1.0f;
+        return;
     }
     HairBuilder builder(mesh, metrics, fit);
     const Float u = builder.Unit();
@@ -647,12 +596,17 @@ Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMe
                 {-130.0f, 0.35f, 0.5f}, {180.0f, 0.3f, 0.5f},   {155.0f, 0.62f, 0.4f},
                 {-155.0f, 0.62f, 0.4f}, {110.0f, 0.65f, 0.36f}, {-110.0f, 0.65f, 0.36f}
             };
+            // Under a hat the tufts would stick out through it.
             for (const Tuft &tuft : tufts)
             {
-                builder.AddSpike(cap, tuft.azimuth * DEGREES, tuft.polar, tuft.length * u, 0.9f);
+                if (!fit.underHat)
+                {
+                    builder.AddSpike(cap, tuft.azimuth * DEGREES, tuft.polar, tuft.length * u,
+                                     0.9f);
+                }
             }
         }
-        return 1.2f;
+        return;
     case HairStyle::BOB:
     {
         // Bangs down to the brows, the sides and back cut level with the chin.
@@ -673,7 +627,7 @@ Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMe
         curtain.flare = 0.25f;
         builder.AddCap(cap);
         builder.AddCurtain(cap, curtain);
-        return 1.12f;
+        return;
     }
     case HairStyle::LONG:
     {
@@ -699,7 +653,7 @@ Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMe
         curtain.flare = 0.3f;
         builder.AddCap(cap);
         builder.AddCurtain(cap, curtain);
-        return 1.1f;
+        return;
     }
     case HairStyle::PONYTAIL:
         // Pulled back tight: a thin layer and a tail tied at the back.
@@ -707,11 +661,15 @@ Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMe
         cap.edgeTaper = 0.4f;
         builder.AddCap(cap);
         builder.AddPonytail(cap);
-        return 1.06f;
+        return;
     case HairStyle::MOHAWK:
-        // The shaved sides are painted (texture_atlas.cpp); the crest is a mesh.
-        builder.AddCrest(0.7f * u, 0.14f * u);
-        return 1.0f;
+        // The shaved sides are painted (texture_atlas.cpp); the crest is a mesh, left out
+        // under a hat.
+        if (!fit.underHat)
+        {
+            builder.AddCrest(0.7f * u, 0.14f * u);
+        }
+        return;
     case HairStyle::AFRO:
         cap.hairline = {
             {0.0f, hairline},
@@ -726,8 +684,8 @@ Float AddHairMesh(MeshBuilder &mesh, const CharacterConfig &config, const BodyMe
         cap.edgeTaper = 0.45f;
         cap.roundness = 0.6f;
         builder.AddCap(cap);
-        return 1.4f;
+        return;
     default:
-        return 1.0f;
+        return;
     }
 }

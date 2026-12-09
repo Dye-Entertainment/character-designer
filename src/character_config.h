@@ -61,6 +61,16 @@ enum class HatStyle : UInt8
     PARTY
 };
 
+enum class GlassesStyle : UInt8
+{
+    NONE,
+    SQUARE,
+    ROUND,
+    SUNGLASSES,
+    AVIATOR,
+    VISOR
+};
+
 struct ColorRGB
 {
     UInt8 r = 255;
@@ -70,8 +80,6 @@ struct ColorRGB
 
 struct AccessoryFlags
 {
-    Bool glasses = false;
-    Bool sunglasses = false;
     Bool backpack = false;
     Bool scarf = false;
     Bool cape = false;
@@ -91,6 +99,10 @@ struct CharacterConfig
     BottomStyle bottom = BottomStyle::PANTS;
     ShoeStyle shoes = ShoeStyle::SHOES;
     HatStyle hat = HatStyle::NONE;
+    // How big the hat is against the head it is fitted to (1 = snug). Bigger hats sit lower,
+    // smaller ones higher up on the head.
+    Float hatSize = 1.0f;
+    GlassesStyle glasses = GlassesStyle::NONE;
     AccessoryFlags accessories;
 
     // The defaults are the base character's own colours (its texture is shown unchanged).
@@ -104,6 +116,8 @@ struct CharacterConfig
     ColorRGB hatColor{200, 50, 50};
     ColorRGB hatSecondaryColor{250, 250, 250};
     ColorRGB accessoryColor{40, 40, 45};
+    ColorRGB glassesColor{30, 32, 40};
+    ColorRGB lensColor{28, 30, 38};
 
     Bool usePhotoFace = false;
 };
