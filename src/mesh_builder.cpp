@@ -158,8 +158,16 @@ void SpreadPaletteUVs(MeshBuilder &builder)
             (a.uv.x * ATLAS_WIDTH - static_cast<Float>(PALETTE_ORIGIN_X)) / PALETTE_CELL_SIZE
         );
         const Int32 row = static_cast<Int32>(a.uv.y * ATLAS_HEIGHT / PALETTE_CELL_SIZE);
-        const Float cell_x = static_cast<Float>(PALETTE_ORIGIN_X + column * PALETTE_CELL_SIZE);
-        const Float cell_y = static_cast<Float>(row * PALETTE_CELL_SIZE);
+        Float cell_x = static_cast<Float>(PALETTE_ORIGIN_X + column * PALETTE_CELL_SIZE);
+        Float cell_y = static_cast<Float>(row * PALETTE_CELL_SIZE);
+        Float cell_size = static_cast<Float>(PALETTE_CELL_SIZE);
+        if (row * PALETTE_COLUMNS + column == static_cast<Int32>(ColorSlot::HAIR))
+        {
+            // Hair has its own, larger tile of strands.
+            cell_x = static_cast<Float>(HAIR_TILE_X);
+            cell_y = static_cast<Float>(HAIR_TILE_Y);
+            cell_size = static_cast<Float>(HAIR_TILE_SIZE);
+        }
 
         // A frame on the triangle with its v axis pointing down the world's up, so streaks of
         // the grain (strands of hair) run down the sides.
@@ -184,7 +192,7 @@ void SpreadPaletteUVs(MeshBuilder &builder)
         const Float min_v = std::min({v[0], v[1], v[2]});
         const Float extent = std::max(std::max({u[0], u[1], u[2]}) - min_u,
                                       std::max({v[0], v[1], v[2]}) - min_v);
-        const Float room = static_cast<Float>(PALETTE_CELL_SIZE) - 2.0f * MARGIN;
+        const Float room = cell_size - 2.0f * MARGIN;
         const Float scale = extent > room ? room / extent : 1.0f;
         const Float free_u = room - (std::max({u[0], u[1], u[2]}) - min_u) * scale;
         const Float free_v = room - (std::max({v[0], v[1], v[2]}) - min_v) * scale;

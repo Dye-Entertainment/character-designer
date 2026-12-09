@@ -223,6 +223,79 @@ std::vector<Float> MakeGrain(const BaseModel &model, const TextureRegion region,
     return grain;
 }
 
+// Smooth 0..1 noise along one axis, from Hash at whole steps.
+Float SmoothNoise(const Float x, const Int32 seed)
+{
+    const Int32 cell = static_cast<Int32>(std::floor(x));
+    const Float t = x - static_cast<Float>(cell);
+    const Float s = t * t * (3.0f - 2.0f * t);
+    return Hash(cell, seed) * (1.0f - s) + Hash(cell + 1, seed) * s;
+}
+
+// Hair strands for the hair tile, `size` texels square, as shades against the base character's
+// painted hair (1 = its mean): strands run down the tile (along y), a texel or two wide, in
+// clumps that are lighter or darker, with breaks along them. The shades are taken from the
+// painted hair itself (by rank), so the strands have exactly its range of tones.
+std::vector<Float> MakeHairStrands(const BaseModel &model, const Int32 size)
+{
+    std::vector<Float> shades;
+    const Float reference = std::max(
+        Luminance(ToRgb(model.regionMeans[static_cast<size_t>(TextureRegion::HAIR)])), 1.0f
+    );
+    for (Int32 y = 0; y < model.textureHeight; ++y)
+    {
+        for (Int32 x = 0; x < model.textureWidth; ++x)
+        {
+            if (model.GetTexel(x, y).region == TextureRegion::HAIR)
+            {
+                const UInt8 *source =
+                    &model.texture[(static_cast<size_t>(y) * model.textureWidth + x) * 4];
+                shades.push_back(Luminance(Rgb{static_cast<Float>(source[0]),
+                                               static_cast<Float>(source[1]),
+                                               static_cast<Float>(source[2])}) /
+                                 reference);
+            }
+        }
+    }
+    std::vector<Float> strands(static_cast<size_t>(size) * size, 1.0f);
+    if (shades.empty())
+    {
+        return strands;
+    }
+    std::sort(shades.begin(), shades.end());
+
+    std::vector<Float> values(strands.size());
+    for (Int32 y = 0; y < size; ++y)
+    {
+        for (Int32 x = 0; x < size; ++x)
+        {
+            const Float fx = static_cast<Float>(x);
+            const Float fy = static_cast<Float>(y);
+            // Clumps of strands a few texels wide, each strand its own tone, both changing
+            // slowly down the hair, and a little texel noise.
+            const Float clump = SmoothNoise(fx / 3.0f + 5.0f * SmoothNoise(fy / 23.0f, 11), 3);
+            const Float strand = Hash(x, 101) * 0.6f + SmoothNoise(fy / 5.0f, x + 300) * 0.4f;
+            const Float shine = SmoothNoise(fy / 9.0f + Hash(x, 7) * 4.0f, 17);
+            values[static_cast<size_t>(y) * size + x] =
+                0.2f * clump + 0.4f * strand + 0.2f * shine + 0.2f * Hash(x, y);
+        }
+    }
+    // Ranks to the painted hair's shades.
+    std::vector<size_t> order(values.size());
+    for (size_t i = 0; i < order.size(); ++i)
+    {
+        order[i] = i;
+    }
+    std::sort(order.begin(), order.end(),
+              [&values](const size_t a, const size_t b) { return values[a] < values[b]; });
+    for (size_t rank = 0; rank < order.size(); ++rank)
+    {
+        const size_t index = rank * (shades.size() - 1) / std::max<size_t>(order.size() - 1, 1);
+        strands[order[rank]] = shades[index];
+    }
+    return strands;
+}
+
 // Where each palette slot takes its grain from, and how strongly.
 struct SlotGrain
 {
@@ -254,6 +327,37 @@ SlotGrain GetSlotGrain(const ColorSlot slot)
     default: // hard materials: lenses, metal, horn
         return {TextureRegion::TOP, 0.18f};
     }
+}
+
+// The hair tile of strands (the hair's palette cell keeps the painted hair's grain, for curls).
+void PaintHairStrands(TextureAtlas &atlas, const Rgb &hair, const BaseModel &model)
+{
+    constexpr Int32 TEXELS = HAIR_TILE_SIZE / PALETTE_TEXEL_SIZE;
+    const std::vector<Float> strands = MakeHairStrands(model, TEXELS);
+    auto paint = [&](const Int32 x0, const Int32 y0, const Int32 texels)
+    {
+        for (Int32 ty = 0; ty < texels; ++ty)
+        {
+            for (Int32 tx = 0; tx < texels; ++tx)
+            {
+                // The same contrast as the painted hair (BasePainter::PaintHair).
+                const Float shade =
+                    1.0f + (strands[static_cast<size_t>(ty) * TEXELS + tx] - 1.0f) * 0.6f;
+                const Rgb color = Clamp(Scale(hair, std::clamp(shade, 0.35f, 1.8f)));
+                for (Int32 py = 0; py < PALETTE_TEXEL_SIZE; ++py)
+                {
+                    for (Int32 px = 0; px < PALETTE_TEXEL_SIZE; ++px)
+                    {
+                        const Int32 x = x0 + tx * PALETTE_TEXEL_SIZE + px;
+                        const Int32 y = y0 + ty * PALETTE_TEXEL_SIZE + py;
+                        const Float threshold = (BAYER_4X4[y % 4][x % 4] + 0.5f) / 16.0f - 0.5f;
+                        WritePixel(atlas, x, y, QuantizeColor(color, threshold));
+                    }
+                }
+            }
+        }
+    };
+    paint(HAIR_TILE_X, HAIR_TILE_Y, TEXELS);
 }
 
 void PaintPalette(TextureAtlas &atlas, const CharacterConfig &config, const BaseModel &model)
@@ -399,8 +503,9 @@ class BasePainter final
         switch (config.hair)
         {
         case HairStyle::BALD:
-        case HairStyle::MOHAWK: // shaved sides; the crest is a mesh
             return Scale(Recolor(color, TextureRegion::HAIR, skin, 0.15f), 0.9f);
+        case HairStyle::MOHAWK: // shaved sides (stubble); the crest is a mesh
+            return Recolor(color, TextureRegion::HAIR, Mix(hair, skin, 0.62f), 0.3f);
         case HairStyle::BUZZ:
             return Recolor(color, TextureRegion::HAIR, Mix(hair, skin, 0.45f), 0.45f);
         default:
@@ -799,6 +904,10 @@ TextureAtlas BuildTextureAtlas(const CharacterConfig &config, const FacePhoto *p
     }
 
     PaintPalette(atlas, config, model);
+    if (model.loaded)
+    {
+        PaintHairStrands(atlas, ToRgb(config.hairColor), model);
+    }
 
     // The repainted base texture, each texel scaled up to a block of atlas pixels.
     const BasePainter painter(config, model);
