@@ -138,6 +138,70 @@ FVec2 GetBaseUV(const FVec2 &uv)
                  std::clamp(uv.y, 0.0f, 1.0f) * size / ATLAS_HEIGHT};
 }
 
+void SpreadPaletteUVs(MeshBuilder &builder)
+{
+    // Atlas pixels per metre, about that of the base character's head.
+    constexpr Float DENSITY = 700.0f;
+    constexpr Float MARGIN = 1.0f;
+    const Float palette_x = static_cast<Float>(PALETTE_ORIGIN_X) / ATLAS_WIDTH;
+    for (size_t i = 0; i + 2 < builder.indices.size(); i += 3)
+    {
+        MeshVertex &a = builder.vertices[builder.indices[i]];
+        MeshVertex &b = builder.vertices[builder.indices[i + 1]];
+        MeshVertex &c = builder.vertices[builder.indices[i + 2]];
+        if (a.uv.x < palette_x || a.uv.x != b.uv.x || a.uv.x != c.uv.x || a.uv.y != b.uv.y ||
+            a.uv.y != c.uv.y)
+        {
+            continue;
+        }
+        const Int32 column = static_cast<Int32>(
+            (a.uv.x * ATLAS_WIDTH - static_cast<Float>(PALETTE_ORIGIN_X)) / PALETTE_CELL_SIZE
+        );
+        const Int32 row = static_cast<Int32>(a.uv.y * ATLAS_HEIGHT / PALETTE_CELL_SIZE);
+        const Float cell_x = static_cast<Float>(PALETTE_ORIGIN_X + column * PALETTE_CELL_SIZE);
+        const Float cell_y = static_cast<Float>(row * PALETTE_CELL_SIZE);
+
+        // A frame on the triangle with its v axis pointing down the world's up, so streaks of
+        // the grain (strands of hair) run down the sides.
+        const FVec3 normal = a.normal;
+        const FVec3 up(0.0f, 1.0f, 0.0f);
+        FVec3 tangent = math::GetCrossProduct(up, normal);
+        if (math::GetLength(tangent) < 0.2f)
+        {
+            tangent = math::GetCrossProduct(FVec3(0.0f, 0.0f, 1.0f), normal);
+        }
+        tangent = math::GetNormalized(tangent);
+        const FVec3 bitangent = math::GetCrossProduct(normal, tangent);
+        Float u[3];
+        Float v[3];
+        MeshVertex *corners[3] = {&a, &b, &c};
+        for (Int32 k = 0; k < 3; ++k)
+        {
+            u[k] = math::GetDotProduct(corners[k]->position, tangent) * DENSITY;
+            v[k] = -math::GetDotProduct(corners[k]->position, bitangent) * DENSITY;
+        }
+        const Float min_u = std::min({u[0], u[1], u[2]});
+        const Float min_v = std::min({v[0], v[1], v[2]});
+        const Float extent = std::max(std::max({u[0], u[1], u[2]}) - min_u,
+                                      std::max({v[0], v[1], v[2]}) - min_v);
+        const Float room = static_cast<Float>(PALETTE_CELL_SIZE) - 2.0f * MARGIN;
+        const Float scale = extent > room ? room / extent : 1.0f;
+        const Float free_u = room - (std::max({u[0], u[1], u[2]}) - min_u) * scale;
+        const Float free_v = room - (std::max({v[0], v[1], v[2]}) - min_v) * scale;
+        // A repeatable place in the cell per triangle.
+        UInt32 hash = static_cast<UInt32>(i) * 2654435761u;
+        hash ^= hash >> 15;
+        const Float offset_u = static_cast<Float>(hash & 0xFFu) / 255.0f * free_u;
+        const Float offset_v = static_cast<Float>((hash >> 8) & 0xFFu) / 255.0f * free_v;
+        for (Int32 k = 0; k < 3; ++k)
+        {
+            const Float x = cell_x + MARGIN + offset_u + (u[k] - min_u) * scale;
+            const Float y = cell_y + MARGIN + offset_v + (v[k] - min_v) * scale;
+            corners[k]->uv = FVec2{x / ATLAS_WIDTH, y / ATLAS_HEIGHT};
+        }
+    }
+}
+
 void AddTriangleFacing(
     MeshBuilder &builder, SurfacePoint a, SurfacePoint b, SurfacePoint c, const FVec3 &facing
 )

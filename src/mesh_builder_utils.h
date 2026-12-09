@@ -32,5 +32,10 @@ TubeRing MakeRingY(const FVec3 &center, const Float radius_x, const Float radius
 TubeRing MakeRingX(const FVec3 &center, const Float radius_y, const Float radius_z, const SkinWeights &skin);
 TubeRing MakeRingZ(const FVec3 &center, const Float radius_x, const Float radius_y, const SkinWeights &skin);
 
+// Gives each triangle that uses a palette colour (all three corners at a slot's centre) texture
+// coordinates across the slot's cell, projected on the triangle at the base texture's texel
+// density, so it shows the cell's grain instead of one texel.
+void SpreadPaletteUVs(MeshBuilder &builder);
+
 UInt32 GetTriangleCount(const MeshBuilder &builder);
 std::vector<Float> GetInterleavedRenderVertices(const MeshBuilder &builder);

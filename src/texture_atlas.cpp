@@ -134,13 +134,172 @@ std::array<Rgb, static_cast<size_t>(ColorSlot::COUNT)> GetSlotColors(const Chara
     set(ColorSlot::HAT, ToRgb(config.hatColor));
     set(ColorSlot::HAT_SECONDARY, ToRgb(config.hatSecondaryColor));
     set(ColorSlot::ACCESSORY, ToRgb(config.accessoryColor));
-    set(ColorSlot::LENS, Rgb{28.0f, 30.0f, 38.0f});
+    set(ColorSlot::LENS, ToRgb(config.lensColor));
+    set(ColorSlot::FRAME, ToRgb(config.glassesColor));
     set(ColorSlot::WHITE, Rgb{240.0f, 234.0f, 220.0f});
     set(ColorSlot::DARK, Rgb{38.0f, 38.0f, 44.0f});
     set(ColorSlot::GOLD, Rgb{232.0f, 182.0f, 52.0f});
     set(ColorSlot::LEATHER, Rgb{96.0f, 62.0f, 38.0f});
     set(ColorSlot::EYE, ToRgb(config.eyeColor));
     return colors;
+}
+
+// The grain of a region of the base texture for a palette cell: the brightness of each texel
+// against the region's mean, from the square window of the texture with the most texels of the
+// region; texels of the window outside it are taken from elsewhere in the region.
+std::vector<Float> MakeGrain(const BaseModel &model, const TextureRegion region, const Int32 size)
+{
+    const Int32 width = model.textureWidth;
+    const Int32 height = model.textureHeight;
+    std::vector<Int32> integral(static_cast<size_t>(width + 1) * (height + 1), 0);
+    std::vector<std::array<Int32, 2>> texels;
+    for (Int32 y = 0; y < height; ++y)
+    {
+        for (Int32 x = 0; x < width; ++x)
+        {
+            const Bool inside = model.GetTexel(x, y).region == region;
+            if (inside)
+            {
+                texels.push_back({x, y});
+            }
+            integral[static_cast<size_t>(y + 1) * (width + 1) + x + 1] =
+                (inside ? 1 : 0) + integral[static_cast<size_t>(y) * (width + 1) + x + 1] +
+                integral[static_cast<size_t>(y + 1) * (width + 1) + x] -
+                integral[static_cast<size_t>(y) * (width + 1) + x];
+        }
+    }
+    std::vector<Float> grain(static_cast<size_t>(size) * size, 1.0f);
+    if (texels.empty() || size > width || size > height)
+    {
+        return grain;
+    }
+    auto count = [&](const Int32 x, const Int32 y)
+    {
+        const auto at = [&](const Int32 px, const Int32 py)
+        { return integral[static_cast<size_t>(py) * (width + 1) + px]; };
+        return at(x + size, y + size) - at(x, y + size) - at(x + size, y) + at(x, y);
+    };
+    Int32 best_x = 0;
+    Int32 best_y = 0;
+    Int32 best = -1;
+    for (Int32 y = 0; y + size <= height; y += 2)
+    {
+        for (Int32 x = 0; x + size <= width; x += 2)
+        {
+            const Int32 c = count(x, y);
+            if (c > best)
+            {
+                best = c;
+                best_x = x;
+                best_y = y;
+            }
+        }
+    }
+    const Float reference =
+        std::max(Luminance(ToRgb(model.regionMeans[static_cast<size_t>(region)])), 1.0f);
+    auto shade = [&](const Int32 x, const Int32 y)
+    {
+        const UInt8 *source = &model.texture[(static_cast<size_t>(y) * width + x) * 4];
+        return Luminance(Rgb{static_cast<Float>(source[0]), static_cast<Float>(source[1]),
+                             static_cast<Float>(source[2])}) /
+               reference;
+    };
+    for (Int32 y = 0; y < size; ++y)
+    {
+        for (Int32 x = 0; x < size; ++x)
+        {
+            Int32 sx = best_x + x;
+            Int32 sy = best_y + y;
+            if (model.GetTexel(sx, sy).region != region)
+            {
+                const auto &texel = texels[static_cast<size_t>(Hash(x + 17, y + 53) *
+                                                               static_cast<Float>(texels.size() - 1))];
+                sx = texel[0];
+                sy = texel[1];
+            }
+            grain[static_cast<size_t>(y) * size + x] = shade(sx, sy);
+        }
+    }
+    return grain;
+}
+
+// Where each palette slot takes its grain from, and how strongly.
+struct SlotGrain
+{
+    TextureRegion region;
+    Float contrast;
+    // How far the shading may go, so single dark texels (seams, buttons) don't become specks.
+    Float minimum = 0.72f;
+    Float maximum = 1.3f;
+};
+
+SlotGrain GetSlotGrain(const ColorSlot slot)
+{
+    switch (slot)
+    {
+    case ColorSlot::HAIR:
+        return {TextureRegion::HAIR, 0.8f, 0.45f, 1.8f};
+    case ColorSlot::SKIN:
+        return {TextureRegion::SKIN, 0.5f};
+    case ColorSlot::SHOE:
+    case ColorSlot::LEATHER:
+        return {TextureRegion::SHOE, 0.6f};
+    case ColorSlot::TOP:
+    case ColorSlot::TOP_SECONDARY:
+    case ColorSlot::BOTTOM:
+    case ColorSlot::HAT:
+    case ColorSlot::HAT_SECONDARY:
+    case ColorSlot::ACCESSORY:
+        return {TextureRegion::TOP, 0.55f};
+    default: // hard materials: lenses, metal, horn
+        return {TextureRegion::TOP, 0.18f};
+    }
+}
+
+void PaintPalette(TextureAtlas &atlas, const CharacterConfig &config, const BaseModel &model)
+{
+    constexpr Int32 TEXELS = PALETTE_CELL_SIZE / PALETTE_TEXEL_SIZE;
+    const auto colors = GetSlotColors(config);
+    std::array<std::vector<Float>, static_cast<size_t>(TextureRegion::COUNT)> grains;
+    for (size_t slot = 0; slot < colors.size(); ++slot)
+    {
+        const Int32 column = static_cast<Int32>(slot) % PALETTE_COLUMNS;
+        const Int32 row = static_cast<Int32>(slot) / PALETTE_COLUMNS;
+        const Int32 x0 = PALETTE_ORIGIN_X + column * PALETTE_CELL_SIZE;
+        const Int32 y0 = row * PALETTE_CELL_SIZE;
+        if (!model.loaded)
+        {
+            FillRect(atlas, x0, y0, PALETTE_CELL_SIZE, PALETTE_CELL_SIZE,
+                     QuantizeColor(colors[slot]));
+            continue;
+        }
+        const SlotGrain source = GetSlotGrain(static_cast<ColorSlot>(slot));
+        std::vector<Float> &grain = grains[static_cast<size_t>(source.region)];
+        if (grain.empty())
+        {
+            grain = MakeGrain(model, source.region, TEXELS);
+        }
+        for (Int32 ty = 0; ty < TEXELS; ++ty)
+        {
+            for (Int32 tx = 0; tx < TEXELS; ++tx)
+            {
+                const Float shade =
+                    1.0f + (grain[static_cast<size_t>(ty) * TEXELS + tx] - 1.0f) * source.contrast;
+                const Rgb color =
+                    Clamp(Scale(colors[slot], std::clamp(shade, source.minimum, source.maximum)));
+                for (Int32 py = 0; py < PALETTE_TEXEL_SIZE; ++py)
+                {
+                    for (Int32 px = 0; px < PALETTE_TEXEL_SIZE; ++px)
+                    {
+                        const Int32 x = x0 + tx * PALETTE_TEXEL_SIZE + px;
+                        const Int32 y = y0 + ty * PALETTE_TEXEL_SIZE + py;
+                        const Float threshold = (BAYER_4X4[y % 4][x % 4] + 0.5f) / 16.0f - 0.5f;
+                        WritePixel(atlas, x, y, QuantizeColor(color, threshold));
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Repaints the base texture for the character's colours and clothing styles. Every texel
@@ -633,20 +792,13 @@ TextureAtlas BuildTextureAtlas(const CharacterConfig &config, const FacePhoto *p
     atlas.rgba.assign(static_cast<size_t>(atlas.width) * atlas.height * 4, 255);
     FillRect(atlas, 0, 0, atlas.width, atlas.height, Rgb{128.0f, 128.0f, 128.0f});
 
-    const auto colors = GetSlotColors(config);
-    for (size_t slot = 0; slot < colors.size(); ++slot)
-    {
-        const Int32 column = static_cast<Int32>(slot) % PALETTE_COLUMNS;
-        const Int32 row = static_cast<Int32>(slot) / PALETTE_COLUMNS;
-        FillRect(atlas, PALETTE_ORIGIN_X + column * PALETTE_CELL_SIZE, row * PALETTE_CELL_SIZE,
-                 PALETTE_CELL_SIZE, PALETTE_CELL_SIZE, QuantizeColor(colors[slot]));
-    }
-
     const BaseModel &model = GetBaseModel();
     if (!model.loaded)
     {
         return atlas;
     }
+
+    PaintPalette(atlas, config, model);
 
     // The repainted base texture, each texel scaled up to a block of atlas pixels.
     const BasePainter painter(config, model);

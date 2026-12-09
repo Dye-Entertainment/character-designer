@@ -2,6 +2,7 @@
 #include "base_model.h"
 #include "character_config.h"
 #include "hair_builder.h"
+#include "headgear_builder.h"
 #include "mesh_builder_utils.h"
 #include "skeleton_utils.h"
 #include "math/evogine_math.h"
@@ -15,8 +16,6 @@
 namespace
 {
 constexpr Float PI = 3.14159265358979f;
-constexpr Float HEAD_ROUNDNESS = 0.6f;
-constexpr UInt32 HEAD_SUBDIVISIONS = 4;
 
 struct DeformedPart
 {
@@ -33,7 +32,7 @@ struct BuildContext
     const FaceShape &face;
     const BaseModel &model;
     std::vector<DeformedPart> parts;
-    Float hairScale = 1.0f;
+    HeadgearFit headgear;
 };
 
 FVec3 JointPosition(const BuildContext &context, const JointId id)
@@ -197,20 +196,6 @@ void MeasureBody(BuildContext &context)
     }
 }
 
-CubeSphereDescription HeadShell(const BodyMetrics &metrics, const FVec3 &scale, const ColorSlot slot)
-{
-    CubeSphereDescription shell;
-    shell.center = metrics.headCenter;
-    shell.axisX = FVec3(metrics.headHalfExtents.x * scale.x, 0.0f, 0.0f);
-    shell.axisY = FVec3(0.0f, metrics.headHalfExtents.y * scale.y, 0.0f);
-    shell.axisZ = FVec3(0.0f, 0.0f, metrics.headHalfExtents.z * scale.z);
-    shell.subdivisions = HEAD_SUBDIVISIONS;
-    shell.roundness = HEAD_ROUNDNESS;
-    shell.slot = slot;
-    shell.skin = RigidSkin(JointId::HEAD);
-    return shell;
-}
-
 // Clothing that needs its own geometry; everything else is painted on the base texture.
 void AddClothing(BuildContext &context)
 {
@@ -294,300 +279,27 @@ void AddHair(BuildContext &context)
     fit.mouth = Deform(context, BasePart::HEAD, lm.mouth);
     fit.chin = Deform(context, BasePart::HEAD, lm.chin);
     fit.hairline = Deform(context, BasePart::HEAD, lm.hairline);
-    context.hairScale = AddHairMesh(context.mesh, context.config, context.metrics, fit);
-}
+    fit.underHat = context.config.hat != HatStyle::NONE && context.config.hat != HatStyle::CROWN;
+    const size_t hair_start = context.mesh.indices.size();
+    AddHairMesh(context.mesh, context.config, context.metrics, fit);
 
-void AddHat(BuildContext &context)
-{
-    const auto &config = context.config;
-    const auto &m = context.metrics;
-    const Float s = m.scale;
-    const SkinWeights head = RigidSkin(JointId::HEAD);
-    const Float hat_scale = std::max(1.0f, context.hairScale) * 1.06f;
-    const Float radius_x = m.headHalfExtents.x * hat_scale;
-    const Float radius_z = m.headHalfExtents.z * hat_scale;
-    const Float base_y = m.headCenter.y + m.headHalfExtents.y * 0.35f * hat_scale;
-    const Float top_y = m.headCenter.y + m.headHalfExtents.y * hat_scale;
-
-    auto ring = [&head](const Float y, const Float rx, const Float rz, const Float z = 0.0f)
-    { return MakeRingY(FVec3(0.0f, y, z), rx, rz, head); };
-
-    auto add_brim = [&](const Float y, const Float inner, const Float outer_x, const Float outer_z,
-                        const ColorSlot slot, const Float lip = 0.0f)
+    // Hats sit on the head and the hair; glasses are fitted to the face.
+    HeadgearFit &headgear = context.headgear;
+    headgear.head = fit.head;
+    headgear.outside = fit.head;
+    const MeshBuilder &mesh = context.mesh;
+    for (size_t i = hair_start; i + 2 < mesh.indices.size(); i += 3)
     {
-        TubeDescription brim;
-        brim.sides = 12;
-        brim.doubleSided = true;
-        brim.rings = {
-            ring(y + lip, outer_x, outer_z), ring(y, (outer_x + inner) * 0.5f, (outer_z + inner) * 0.5f),
-            ring(y, inner * 0.9f, inner * 0.9f)
-        };
-        brim.bandSlots = {slot, slot};
-        AddTube(context.mesh, brim);
-    };
-
-    switch (config.hat)
-    {
-    case HatStyle::NONE:
-        break;
-    case HatStyle::CAP:
-    {
-        CubeSphereDescription dome = HeadShell(m, FVec3(hat_scale, hat_scale, hat_scale), ColorSlot::HAT);
-        dome.include = [](const FVec3 &c) { return c.y > 0.3f; };
-        AddCubeSphere(context.mesh, dome);
-        const Float brim_y = m.headCenter.y + m.headHalfExtents.y * 0.42f * hat_scale;
-        AddOrientedBox(
-            context.mesh, FVec3(0.0f, brim_y, radius_z * 0.95f + 0.06f * s),
-            FVec3(radius_x * 0.85f, 0.0f, 0.0f), FVec3(0.0f, 0.006f * s, 0.0f),
-            FVec3(0.0f, -0.012f * s, 0.07f * s), ColorSlot::HAT_SECONDARY, head
-        );
-        AddBox(
-            context.mesh, FVec3(0.0f, top_y + 0.004f * s, 0.0f),
-            FVec3(0.014f * s, 0.008f * s, 0.014f * s), ColorSlot::HAT_SECONDARY, head
-        );
-        break;
+        headgear.outside.push_back({mesh.vertices[mesh.indices[i]].position,
+                                    mesh.vertices[mesh.indices[i + 1]].position,
+                                    mesh.vertices[mesh.indices[i + 2]].position});
     }
-    case HatStyle::BEANIE:
-    {
-        CubeSphereDescription dome =
-            HeadShell(m, FVec3(hat_scale * 1.02f, hat_scale * 1.04f, hat_scale * 1.02f), ColorSlot::HAT);
-        dome.include = [](const FVec3 &c) { return c.y > 0.2f; };
-        AddCubeSphere(context.mesh, dome);
-        TubeDescription fold;
-        fold.sides = 10;
-        fold.rings = {
-            ring(base_y - 0.012f * s, radius_x * 1.2f, radius_z * 1.18f),
-            ring(base_y + 0.035f * s, radius_x * 1.18f, radius_z * 1.16f)
-        };
-        fold.bandSlots = {ColorSlot::HAT_SECONDARY};
-        fold.capStart = false;
-        AddTube(context.mesh, fold);
-        CubeSphereDescription pompom;
-        pompom.center = FVec3(0.0f, top_y + 0.05f * s, 0.0f);
-        pompom.axisX = FVec3(0.04f * s, 0.0f, 0.0f);
-        pompom.axisY = FVec3(0.0f, 0.04f * s, 0.0f);
-        pompom.axisZ = FVec3(0.0f, 0.0f, 0.04f * s);
-        pompom.subdivisions = 2;
-        pompom.roundness = 1.0f;
-        pompom.slot = ColorSlot::HAT_SECONDARY;
-        pompom.skin = head;
-        AddCubeSphere(context.mesh, pompom);
-        break;
-    }
-    case HatStyle::TOPHAT:
-    {
-        const Float y0 = m.headCenter.y + m.headHalfExtents.y * 0.55f * hat_scale;
-        add_brim(y0, radius_x, radius_x * 1.55f, radius_z * 1.5f, ColorSlot::HAT);
-        TubeDescription crown;
-        crown.sides = 12;
-        crown.rings = {
-            ring(y0, radius_x * 0.95f, radius_z * 0.9f),
-            ring(y0 + 0.05f * s, radius_x * 0.95f, radius_z * 0.9f),
-            ring(y0 + 0.05f * s, radius_x * 0.95f, radius_z * 0.9f),
-            ring(y0 + 0.26f * s, radius_x * 1.02f, radius_z * 0.97f)
-        };
-        crown.bandSlots = {ColorSlot::HAT_SECONDARY, ColorSlot::HAT, ColorSlot::HAT};
-        crown.capEnd = true;
-        crown.endCapSlot = ColorSlot::HAT;
-        AddTube(context.mesh, crown);
-        break;
-    }
-    case HatStyle::COWBOY:
-    {
-        const Float y0 = m.headCenter.y + m.headHalfExtents.y * 0.5f * hat_scale;
-        add_brim(y0, radius_x, radius_x * 2.2f, radius_z * 1.8f, ColorSlot::HAT, 0.04f * s);
-        TubeDescription crown;
-        crown.sides = 10;
-        crown.rings = {
-            ring(y0, radius_x * 0.98f, radius_z * 0.92f),
-            ring(y0 + 0.035f * s, radius_x * 0.97f, radius_z * 0.9f),
-            ring(y0 + 0.035f * s, radius_x * 0.97f, radius_z * 0.9f),
-            ring(y0 + 0.15f * s, radius_x * 0.82f, radius_z * 0.75f),
-            ring(y0 + 0.13f * s, radius_x * 0.2f, radius_z * 0.6f)
-        };
-        crown.bandSlots = {
-            ColorSlot::HAT_SECONDARY, ColorSlot::HAT, ColorSlot::HAT, ColorSlot::HAT
-        };
-        crown.capEnd = true;
-        crown.endCapSlot = ColorSlot::HAT;
-        AddTube(context.mesh, crown);
-        break;
-    }
-    case HatStyle::WIZARD:
-    {
-        const Float y0 = m.headCenter.y + m.headHalfExtents.y * 0.45f * hat_scale;
-        add_brim(y0, radius_x, radius_x * 1.7f, radius_z * 1.65f, ColorSlot::HAT);
-        TubeDescription cone;
-        cone.sides = 8;
-        cone.rings = {
-            ring(y0, radius_x, radius_z),
-            ring(y0 + 0.04f * s, radius_x * 0.94f, radius_z * 0.94f),
-            ring(y0 + 0.04f * s, radius_x * 0.94f, radius_z * 0.94f),
-            ring(y0 + 0.22f * s, radius_x * 0.5f, radius_z * 0.5f, -0.03f * s),
-            ring(y0 + 0.36f * s, radius_x * 0.18f, radius_z * 0.18f, -0.1f * s),
-            ring(y0 + 0.4f * s, radius_x * 0.01f, radius_z * 0.01f, -0.18f * s)
-        };
-        cone.bandSlots = {
-            ColorSlot::HAT_SECONDARY, ColorSlot::HAT, ColorSlot::HAT, ColorSlot::HAT,
-            ColorSlot::HAT
-        };
-        AddTube(context.mesh, cone);
-        break;
-    }
-    case HatStyle::CROWN:
-    {
-        const Float y0 = m.headCenter.y + m.headHalfExtents.y * 0.55f * hat_scale;
-        const Float crown_height = 0.05f * s;
-        TubeDescription band;
-        band.sides = 10;
-        band.doubleSided = true;
-        band.rings = {
-            ring(y0, radius_x * 0.98f, radius_z * 0.98f),
-            ring(y0 + crown_height, radius_x * 1.04f, radius_z * 1.04f)
-        };
-        band.bandSlots = {ColorSlot::HAT};
-        AddTube(context.mesh, band);
-        for (UInt32 i = 0; i < 10; ++i)
-        {
-            const Float angle = 2.0f * PI * (static_cast<Float>(i) + 0.5f) / 10.0f;
-            const FVec3 base(
-                std::cos(angle) * radius_x * 1.0f, y0 + crown_height, std::sin(angle) * radius_z * 1.0f
-            );
-            const FVec3 outward = math::GetNormalized(FVec3(base.x, 0.0f, base.z));
-            const FVec3 tangent(-outward.z, 0.0f, outward.x);
-            TubeDescription spike;
-            spike.sides = 4;
-            TubeRing a;
-            a.center = base;
-            a.axisU = tangent * 0.022f * s;
-            a.axisV = outward * 0.008f * s;
-            a.skin = head;
-            TubeRing b = a;
-            b.center = base + FVec3(0.0f, 0.045f * s, 0.0f);
-            b.axisU = tangent * 0.001f * s;
-            b.axisV = outward * 0.001f * s;
-            spike.rings = {a, b};
-            spike.bandSlots = {ColorSlot::HAT};
-            AddTube(context.mesh, spike);
-        }
-        AddBox(
-            context.mesh, FVec3(0.0f, y0 + crown_height * 0.5f, radius_z * 1.03f),
-            FVec3(0.014f * s, 0.014f * s, 0.008f * s), ColorSlot::HAT_SECONDARY, head
-        );
-        break;
-    }
-    case HatStyle::VIKING:
-    {
-        CubeSphereDescription dome =
-            HeadShell(m, FVec3(hat_scale, hat_scale, hat_scale), ColorSlot::HAT);
-        dome.include = [](const FVec3 &c) { return c.y > 0.15f; };
-        AddCubeSphere(context.mesh, dome);
-        TubeDescription band;
-        band.sides = 10;
-        band.rings = {
-            ring(base_y - 0.02f * s, radius_x * 1.18f, radius_z * 1.16f),
-            ring(base_y + 0.015f * s, radius_x * 1.17f, radius_z * 1.15f)
-        };
-        band.bandSlots = {ColorSlot::HAT_SECONDARY};
-        AddTube(context.mesh, band);
-        for (const Float side : {1.0f, -1.0f})
-        {
-            TubeDescription horn;
-            horn.sides = 6;
-            auto horn_ring = [&](const Float x, const Float y, const Float r)
-            {
-                return MakeRingX(
-                    FVec3(side * x, y, 0.0f), r, r, head
-                );
-            };
-            horn.rings = {
-                horn_ring(radius_x * 0.8f, base_y + 0.05f * s, 0.035f * s),
-                horn_ring(radius_x * 1.3f, base_y + 0.075f * s, 0.028f * s),
-                horn_ring(radius_x * 1.6f, base_y + 0.16f * s, 0.016f * s),
-                horn_ring(radius_x * 1.68f, base_y + 0.26f * s, 0.002f * s)
-            };
-            horn.bandSlots = {ColorSlot::WHITE, ColorSlot::WHITE, ColorSlot::WHITE};
-            AddTube(context.mesh, horn);
-        }
-        break;
-    }
-    case HatStyle::PARTY:
-    {
-        const Float y0 = top_y - 0.03f * s;
-        TubeDescription cone;
-        cone.sides = 8;
-        cone.capStart = true;
-        cone.startCapSlot = ColorSlot::HAT;
-        const Float height = 0.24f * s;
-        const Float base_radius = radius_x * 0.55f;
-        for (UInt32 i = 0; i <= 4; ++i)
-        {
-            const Float t = static_cast<Float>(i) / 4.0f;
-            const Float r = base_radius * (1.0f - t) + 0.003f * s;
-            cone.rings.push_back(ring(y0 + height * t, r, r));
-            if (i < 4)
-            {
-                cone.bandSlots.push_back(i % 2 == 0 ? ColorSlot::HAT : ColorSlot::HAT_SECONDARY);
-            }
-        }
-        AddTube(context.mesh, cone);
-        AddBox(
-            context.mesh, FVec3(0.0f, y0 + height + 0.012f * s, 0.0f),
-            FVec3(0.02f * s, 0.02f * s, 0.02f * s), ColorSlot::HAT_SECONDARY, head
-        );
-        break;
-    }
-    }
-}
-
-void AddGlasses(BuildContext &context, const Bool sun)
-{
-    const auto &m = context.metrics;
-    const Float s = m.scale * m.headScale;
-    const SkinWeights head = RigidSkin(JointId::HEAD);
-    const BaseFaceLandmarks &lm = context.model.face;
-    const FVec3 eyes[2] = {Deform(context, BasePart::HEAD, lm.leftEye),
-                           Deform(context, BasePart::HEAD, lm.rightEye)};
-    const FVec3 bridge_point = Deform(context, BasePart::HEAD, lm.bridge);
-    const FVec3 brow = Deform(context, BasePart::HEAD, lm.brow);
-    const Float spacing = std::fabs(eyes[0].x - eyes[1].x);
-    const Float half_width = spacing * 0.4f;
-    const Float half_height = 0.016f * s;
-    const Float bar = 0.003f * s;
-    const ColorSlot frame = ColorSlot::ACCESSORY;
-    // The lenses rest in front of the brow ridge and the bridge of the nose.
-    const Float front_z = std::max({eyes[0].z, eyes[1].z, bridge_point.z, brow.z}) + 0.008f * s;
-
-    FVec3 centers[2];
-    for (UInt32 i = 0; i < 2; ++i)
-    {
-        const Float side = i == 0 ? 1.0f : -1.0f;
-        const FVec3 center(eyes[i].x, eyes[i].y, front_z);
-        centers[i] = center;
-        AddBox(context.mesh, center + FVec3(0.0f, half_height, 0.0f), FVec3(half_width + bar, bar, bar), frame, head);
-        AddBox(context.mesh, center - FVec3(0.0f, half_height, 0.0f), FVec3(half_width + bar, bar, bar), frame, head);
-        AddBox(context.mesh, center + FVec3(half_width, 0.0f, 0.0f), FVec3(bar, half_height, bar), frame, head);
-        AddBox(context.mesh, center - FVec3(half_width, 0.0f, 0.0f), FVec3(bar, half_height, bar), frame, head);
-        if (sun)
-        {
-            AddBox(context.mesh, center, FVec3(half_width, half_height, bar * 0.5f), ColorSlot::LENS, head);
-        }
-        const Float temple_x = side * (m.headHalfExtents.x + 0.004f * m.scale);
-        const Float back_z = m.headCenter.z - m.headHalfExtents.z * 0.15f;
-        const Float temple_y = center.y + half_height * 0.6f;
-        AddBox(
-            context.mesh, FVec3(temple_x, temple_y, (front_z + back_z) * 0.5f),
-            FVec3(bar * 0.8f, bar * 0.8f, (front_z - back_z) * 0.5f), frame, head
-        );
-        AddBox(
-            context.mesh,
-            FVec3((center.x + side * half_width + temple_x) * 0.5f, temple_y, front_z - 0.002f * s),
-            FVec3(std::fabs(temple_x - center.x - side * half_width) * 0.5f + bar, bar * 0.8f, bar * 0.8f),
-            frame, head
-        );
-    }
-    const FVec3 bridge = (centers[0] + centers[1]) * 0.5f + FVec3(0.0f, half_height * 0.4f, 0.0f);
-    AddBox(context.mesh, bridge, FVec3(std::fabs(centers[0].x - bridge.x) - half_width, bar * 0.8f, bar), frame, head);
+    headgear.leftEye = Deform(context, BasePart::HEAD, lm.leftEye);
+    headgear.rightEye = Deform(context, BasePart::HEAD, lm.rightEye);
+    headgear.bridge = fit.eyes;
+    headgear.brow = fit.brow;
+    headgear.chin = fit.chin;
+    headgear.hairline = fit.hairline;
 }
 
 void AddAccessories(BuildContext &context)
@@ -595,15 +307,6 @@ void AddAccessories(BuildContext &context)
     const auto &config = context.config;
     const auto &m = context.metrics;
     const Float s = m.scale;
-
-    if (config.accessories.sunglasses)
-    {
-        AddGlasses(context, true);
-    }
-    else if (config.accessories.glasses)
-    {
-        AddGlasses(context, false);
-    }
 
     // The belt is painted on the trousers (texture_atlas.cpp).
     if (config.accessories.watch)
@@ -722,7 +425,7 @@ GeneratedCharacter GenerateCharacter(const CharacterConfig &config, const FaceSh
     GeneratedCharacter character;
     character.skeleton = CreateSkeleton(config);
     BuildContext context{config, character.skeleton, character.skeleton.metrics, character.mesh,
-                         face,   GetBaseModel(),     {},                         1.0f};
+                         face,   GetBaseModel(),     {},                         {}};
     if (!context.model.loaded)
     {
         return character;
@@ -732,7 +435,9 @@ GeneratedCharacter GenerateCharacter(const CharacterConfig &config, const FaceSh
     MeasureBody(context);
     AddClothing(context);
     AddHair(context);
-    AddHat(context);
+    AddHatMesh(context.mesh, config, context.metrics, context.headgear);
+    AddGlassesMesh(context.mesh, config, context.metrics, context.headgear);
     AddAccessories(context);
+    SpreadPaletteUVs(context.mesh);
     return character;
 }

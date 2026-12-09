@@ -27,6 +27,7 @@ enum class ColorSlot : UInt8
     GOLD,
     LEATHER,
     EYE,
+    FRAME, // glasses
     COUNT
 };
 

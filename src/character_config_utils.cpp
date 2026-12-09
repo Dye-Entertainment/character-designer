@@ -23,6 +23,9 @@ constexpr std::array<std::string_view, 4> SHOE_NAMES{"barefoot", "sneakers", "bo
 constexpr std::array<std::string_view, 9> HAT_NAMES{
     "none", "cap", "beanie", "tophat", "cowboy", "wizard", "crown", "viking", "party"
 };
+constexpr std::array<std::string_view, 6> GLASSES_NAMES{
+    "none", "square", "round", "sunglasses", "aviator", "visor"
+};
 
 template <typename TEnum, size_t TCount>
 void ReadEnum(
@@ -118,12 +121,23 @@ Bool ParseCharacterConfig(const std::string &json_text, CharacterConfig &config)
     ReadEnum(json, "bottom", BOTTOM_NAMES, config.bottom);
     ReadEnum(json, "shoes", SHOE_NAMES, config.shoes);
     ReadEnum(json, "hat", HAT_NAMES, config.hat);
+    ReadFloat(json, "hatSize", 0.8f, 1.4f, config.hatSize);
+    ReadEnum(json, "glasses", GLASSES_NAMES, config.glasses);
 
     if (json.contains("accessories") && json["accessories"].is_object())
     {
         const auto &accessories = json["accessories"];
-        ReadBool(accessories, "glasses", config.accessories.glasses);
-        ReadBool(accessories, "sunglasses", config.accessories.sunglasses);
+        // Designs from before glasses had their own styles kept them with the accessories.
+        if (!json.contains("glasses"))
+        {
+            Bool glasses = false;
+            Bool sunglasses = false;
+            ReadBool(accessories, "glasses", glasses);
+            ReadBool(accessories, "sunglasses", sunglasses);
+            config.glasses = sunglasses ? GlassesStyle::SUNGLASSES
+                             : glasses  ? GlassesStyle::SQUARE
+                                        : config.glasses;
+        }
         ReadBool(accessories, "backpack", config.accessories.backpack);
         ReadBool(accessories, "scarf", config.accessories.scarf);
         ReadBool(accessories, "cape", config.accessories.cape);
@@ -141,6 +155,8 @@ Bool ParseCharacterConfig(const std::string &json_text, CharacterConfig &config)
     ReadColor(json, "hatColor", config.hatColor);
     ReadColor(json, "hatSecondaryColor", config.hatSecondaryColor);
     ReadColor(json, "accessoryColor", config.accessoryColor);
+    ReadColor(json, "glassesColor", config.glassesColor);
+    ReadColor(json, "lensColor", config.lensColor);
 
     ReadBool(json, "usePhotoFace", config.usePhotoFace);
     return true;
@@ -158,10 +174,11 @@ std::string SerializeCharacterConfig(const CharacterConfig &config)
     json["bottom"] = EnumName(BOTTOM_NAMES, config.bottom);
     json["shoes"] = EnumName(SHOE_NAMES, config.shoes);
     json["hat"] = EnumName(HAT_NAMES, config.hat);
+    json["hatSize"] = config.hatSize;
+    json["glasses"] = EnumName(GLASSES_NAMES, config.glasses);
     json["accessories"] = {
-        {"glasses", config.accessories.glasses},     {"sunglasses", config.accessories.sunglasses},
-        {"backpack", config.accessories.backpack},   {"scarf", config.accessories.scarf},
-        {"cape", config.accessories.cape},           {"belt", config.accessories.belt},
+        {"backpack", config.accessories.backpack}, {"scarf", config.accessories.scarf},
+        {"cape", config.accessories.cape},         {"belt", config.accessories.belt},
         {"watch", config.accessories.watch}
     };
     json["skinColor"] = ColorToHex(config.skinColor);
@@ -174,6 +191,8 @@ std::string SerializeCharacterConfig(const CharacterConfig &config)
     json["hatColor"] = ColorToHex(config.hatColor);
     json["hatSecondaryColor"] = ColorToHex(config.hatSecondaryColor);
     json["accessoryColor"] = ColorToHex(config.accessoryColor);
+    json["glassesColor"] = ColorToHex(config.glassesColor);
+    json["lensColor"] = ColorToHex(config.lensColor);
     json["usePhotoFace"] = config.usePhotoFace;
     return json.dump();
 }
