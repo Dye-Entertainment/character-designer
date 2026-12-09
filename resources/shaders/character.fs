@@ -25,10 +25,10 @@ void main()
     vec3 view = normalize(uViewPosition - vWorldPosition);
     float rim = pow(1.0 - max(dot(normal, view), 0.0), 3.0) * 0.18;
     float light = sky + key * 0.62 + fill;
-    // The top half of the atlas (the head and shirt of the base texture, and the palette of the
-    // hair, hats and glasses) is lit more evenly, so drawn and photographed faces stay readable
-    // on the faceted head, and what is worn on the head is lit like the head.
-    float face = step(vTexCoord.y, 0.5);
+    // The top half of the base texture (the head and shirt) and everything generated (the right
+    // half: palette and hair strands) is lit more evenly, so drawn and photographed faces stay
+    // readable on the faceted head, and hair and hats are lit like the head they are on.
+    float face = max(step(vTexCoord.y, 0.5), step(0.5, vTexCoord.x));
     light = mix(light, 0.78 + key * 0.3, face * 0.5);
     vec3 color = albedo * light + vec3(rim);
     if (uRetro > 0.5)

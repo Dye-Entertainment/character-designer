@@ -18,6 +18,12 @@ constexpr Int32 PALETTE_CELL_SIZE = 64;
 // Atlas pixels per palette texel, the same as the scaled up base texture.
 constexpr Int32 PALETTE_TEXEL_SIZE = 2;
 constexpr Int32 PALETTE_COLUMNS = 8;
+// The strands of the generated hair: a larger tile under the palette, with strands running
+// down it (v), in the shades of the base character's painted hair. Hair meshes map their
+// crown-to-tips direction to v.
+constexpr Int32 HAIR_TILE_X = 512;
+constexpr Int32 HAIR_TILE_Y = 256;
+constexpr Int32 HAIR_TILE_SIZE = 256;
 // PS1 style colour depth: 5 bits per channel, with ordered dithering.
 constexpr Int32 COLOR_LEVELS = 31;
 
